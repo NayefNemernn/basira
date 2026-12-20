@@ -2443,9 +2443,11 @@ version = "0.1.0"
 dependencies = [
  "image",
  "jpeg-decoder",
+ "libc",
  "ort",
  "rusqlite",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

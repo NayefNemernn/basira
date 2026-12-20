@@ -29,26 +29,46 @@ type Pixels = SharedPixelBuffer<Rgb8Pixel>;
 /// Decodes previews on two worker threads. The newest requests go first; requests that have
 /// scrolled away are dropped.
 struct Previews {
-    ready: HashMap<usize, (Image, u64)>,
-    asked: HashMap<usize, ()>,
-    queue: Arc<(Mutex<Vec<usize>>, Condvar)>,
-    done: mpsc::Receiver<(usize, Option<Pixels>)>,
+    ready: HashMap<Key, (Image, u64)>,
+    asked: HashMap<Key, ()>,
+    queue: Arc<(Mutex<Vec<Key>>, Condvar)>,
+    done: mpsc::Receiver<(Key, Option<Pixels>)>,
     tick: u64,
 }
 
-fn load(file: &Path) -> Option<Pixels> {
+/// A preview and the size in screen pixels it is drawn at, so drawing never has to scale it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    id: usize,
+    w: u32,
+    h: u32,
+}
+
+/// Opens a preview and crops and shrinks it to exactly `w` by `h`.
+fn load(file: &Path, w: u32, h: u32) -> Option<Pixels> {
     let img = image::open(file).ok()?.into_rgb8();
+    let (iw, ih) = img.dimensions();
+    // Crop to the shape of the tile first, keeping the middle, as "cover" would.
+    let (cw, ch) = if iw as u64 * h as u64 > ih as u64 * w as u64 {
+        ((ih as u64 * w as u64 / h as u64) as u32, ih)
+    } else {
+        (iw, (iw as u64 * h as u64 / w as u64) as u32)
+    };
+    let crop = image::imageops::crop_imm(&img, (iw - cw) / 2, (ih - ch) / 2, cw.max(1), ch.max(1)).to_image();
+    let img = image::imageops::resize(&crop, w, h, image::imageops::FilterType::Triangle);
     Some(Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()))
 }
 
 impl Previews {
     fn new(data: PathBuf) -> Previews {
-        let queue = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let queue = Arc::new((Mutex::new(Vec::<Key>::new()), Condvar::new()));
         let (send, done) = mpsc::channel();
         for _ in 0..2 {
             let (queue, send, data) = (queue.clone(), send.clone(), data.clone());
-            std::thread::spawn(move || loop {
-                let id = {
+            std::thread::spawn(move || {
+              mf_core::background::lower_this_thread();
+              loop {
+                let key = {
                     let mut q = queue.0.lock().unwrap();
                     loop {
                         match q.pop() {
@@ -57,17 +77,22 @@ impl Previews {
                         }
                     }
                 };
-                let name = if id == COVER { "cover0.jpg".into() } else { format!("p{id:04}.jpg") };
-                if send.send((id, load(&data.join(name)))).is_err() {
+                let name = if key.id == COVER { "cover0.jpg".into() } else { format!("p{:04}.jpg", key.id) };
+                if send.send((key, load(&data.join(name), key.w, key.h))).is_err() {
                     return;
                 }
+              }
             });
         }
         Previews { ready: HashMap::new(), asked: HashMap::new(), queue, done, tick: 0 }
     }
 
-    /// The preview if it is ready. Otherwise asks for it and returns an empty picture.
-    fn get(&mut self, id: usize) -> Image {
+    /// The preview at this size in screen pixels if it is ready. Otherwise asks for it and
+    /// returns an empty picture.
+    fn get(&mut self, id: usize, w: f32, h: f32) -> Image {
+        // Rounded to 8 pixels, so a window being resized does not ask for every size in between.
+        let px = |v: f32| ((v / 8.0).round() as u32).clamp(1, 1000) * 8;
+        let id = Key { id, w: px(w), h: px(h) };
         if let Some((img, used)) = self.ready.get_mut(&id) {
             *used = self.tick;
             return img.clone();
@@ -136,7 +161,12 @@ impl Show {
     }
 
     fn event(&mut self, i: usize, y: f64) -> EventRow {
-        let mut pic = |k: usize| self.previews.get((i * 5 + k) * 7 % PREVIEWS);
+        let (w, _) = self.size();
+        let scale = self.ui.window().scale_factor();
+        // The same sizes as in main.slint.
+        let strip_x = if w < 820.0 { 16.0 } else { 332.0 };
+        let tile_w = ((w - strip_x) / 6.0 - 3.0) * scale;
+        let mut pic = |k: usize| self.previews.get((i * 5 + k) * 7 % PREVIEWS, tile_w, 112.0 * scale);
         EventRow {
             y: y as f32,
             title: TITLES[i % 6].into(),
@@ -159,15 +189,18 @@ impl Show {
         let view = (h - BOTTOM).max(0.0);
         self.ui.set_opened(opened);
         if opened {
+            let scale = self.ui.window().scale_factor();
             let tiles = Grid::new(OPENED, w).visible(scroll, view);
             let tiles = tiles.iter().map(|t| PhotoTile {
-                x: t.x, y: t.y, w: t.w, h: t.h, picture: self.previews.get(t.index * 11 % PREVIEWS),
+                x: t.x, y: t.y, w: t.w, h: t.h,
+                picture: self.previews.get(t.index * 11 % PREVIEWS, t.w * scale, t.h * scale),
             }).collect();
             update(&self.tiles, tiles);
         } else {
             self.ui.set_cover_y(-scroll.min(1000.0) as f32);
             if scroll < 446.0 {
-                let cover = self.previews.get(COVER);
+                let scale = self.ui.window().scale_factor();
+                let cover = self.previews.get(COVER, w * scale, 446.0 * scale);
                 self.ui.set_cover(cover);
             }
             let first = (((scroll - ROWS_TOP) / ROW).floor().max(0.0) as usize).min(EVENTS);
@@ -227,7 +260,8 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
         let (peak, stop) = (peak.clone(), stop.clone());
         let file = data.join("faces.bin");
         std::thread::spawn(move || {
-            // Read from disk behind the open window, as the app will.
+            // Read from disk behind the open window, at low priority, as the app will.
+            mf_core::background::lower_this_thread();
             let faces = mf_core::faces::FaceIndex::load(&file).expect("faces.bin from prepare");
             let codes: Vec<u8> = (0..24_000_000u32).map(|i| i as u8).collect();
             let me = sysinfo::get_current_pid().expect("own process id");

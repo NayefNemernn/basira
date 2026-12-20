@@ -200,6 +200,13 @@ Reference old PC: 2-core processor from about 2013, 4 GB memory, no graphics car
 The user has no old PC for testing. Step 1 therefore uses a virtual machine or a limited computer with 2 slow cores, 4 GB memory and no graphics acceleration. This is less reliable than real hardware, so results are called estimates until someone runs the test app on a real old PC. The test app also reports the processor and memory of each team PC. [Call]
 Reference library: 500,000 files and 1 million faces.
 
+**Rules learned from the speed test** [Test]
+- The window opens first. The AI, the face index and the search index load after it, in the background.
+- All background work (scanning, AI, loading, sorting faces into groups) runs at the lowest thread priority on every system, so on a slow PC it never takes processor time from the screen.
+- Large JPEGs are decoded directly at reduced size for the AI.
+- Faces are kept sorted into groups of similar faces, saved on disk. A search reads the closest groups, about 1 in 16.
+- Previews are shrunk once, in the background, to the exact size they are drawn at.
+
 | Action | Target |
 |---|---|
 | Window ready | under 2 seconds |
