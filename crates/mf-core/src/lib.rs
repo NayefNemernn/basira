@@ -4,3 +4,4 @@ pub mod engine;
 pub mod faces;
 pub mod grid;
 pub mod library;
+pub mod picture;

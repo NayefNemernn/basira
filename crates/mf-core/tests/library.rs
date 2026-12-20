@@ -92,3 +92,11 @@ fn removed_files_are_not_found() {
     l.insert_all([rec("radio two", 2, "")].into_iter()).unwrap();
     assert_eq!(names(l.search("radio", 9)), ["radio two", "radio one"]);
 }
+#[test]
+fn warm_up_reads_the_whole_file() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("مكتبة.db");
+    { let mut l = Library::open(&p).unwrap(); l.insert_all((0..2000).map(|i| rec(&format!("f{i}"), i, "text"))).unwrap(); }
+    assert_eq!(mf_core::library::warm_up(&p).unwrap(), std::fs::metadata(&p).unwrap().len());
+    assert!(mf_core::library::warm_up(&d.path().join("missing.db")).is_err());
+}

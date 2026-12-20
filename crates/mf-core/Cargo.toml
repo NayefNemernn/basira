@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+jpeg-decoder = { version = "0.3.2", default-features = false }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"] }
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
 

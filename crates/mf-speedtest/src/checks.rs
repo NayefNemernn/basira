@@ -35,6 +35,10 @@ fn slowest(n: u64, mut run: impl FnMut(u64) -> Outcome) -> Result<Duration, Box<
 }
 
 pub fn search(data: &Path, report: &mut Report) -> Outcome {
+    // The app does this in the background after opening, long before anyone types.
+    let start = Instant::now();
+    mf_core::library::warm_up(&data.join("library.db"))?;
+    report.add(measure("Getting search ready after opening", ms(start.elapsed()), "ms", None));
     let lib = Library::open(&data.join("library.db"))?;
     let mut r = fake::Rng::new(5);
     // Typing starts with very short, very common beginnings, so those are included on purpose.
@@ -88,7 +92,8 @@ pub fn ai(home: &Path, data: &Path, report: &mut Report) -> Outcome {
     report.add(measure("Loading the face AI", ms(start.elapsed()), "ms", None));
 
     let start = Instant::now();
-    let photo = image::open(data.join("photo.jpg"))?.into_rgb8();
+    // Opened at reduced size: the detector needs at most 1024 pixels.
+    let photo = mf_core::picture::open_for_ai(&data.join("photo.jpg"), 1024)?;
     let decode = start.elapsed();
     let small = resize(&photo, 640, 640, FilterType::Triangle);
     let shrink = start.elapsed() - decode;

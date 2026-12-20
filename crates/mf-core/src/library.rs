@@ -58,6 +58,13 @@ fn to_query(text: &str) -> String {
         .join(" ")
 }
 
+/// Reads the library file once so the system keeps it in memory, and the first search is not
+/// slowed by the disk. Meant for a background thread after opening. Returns the bytes read.
+pub fn warm_up(path: &Path) -> std::io::Result<u64> {
+    let mut file = std::fs::File::open(path)?;
+    std::io::copy(&mut file, &mut std::io::sink())
+}
+
 fn hit(row: &Row) -> Result<FileHit> {
     Ok(FileHit { id: row.get(0)?, name: row.get(1)?, taken_at: row.get(2)? })
 }
