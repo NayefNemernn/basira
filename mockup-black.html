@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Media Finder, cinematic black</title>
+<style>
+:root{--soft:#b4b4b4;--line:#2b2b2b}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;background:#000;color:#fff;font:16px/1.45 "Helvetica Neue","Segoe UI Variable Display","Segoe UI",Ubuntu,sans-serif;display:grid;grid-template-rows:1fr auto;overflow:hidden}
+button,input{font:inherit;color:inherit}button{background:none;border:0;padding:0;cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid #fff;outline-offset:-2px}
+header{position:fixed;inset:0 0 auto;z-index:2;display:flex;align-items:center;gap:26px;padding:20px 36px 44px;background:linear-gradient(#000d,#0000);pointer-events:none}
+body>header.solid{background:#000;padding-bottom:16px}
+header>*{pointer-events:auto}
+header [data-v]{font-size:17px;color:#d0d0d0;padding:6px 0}
+header [aria-current=true]{color:#fff;font-weight:700}
+.search{margin-left:auto;width:min(380px,36vw);height:44px;border-radius:3px;background:#0a0a0ae6;border:1px solid #555;padding:0 20px;outline-offset:2px}
+.search::placeholder{color:var(--soft)}
+.white{background:#fff;color:#000;font-weight:600;height:44px;padding:0 20px;border-radius:3px;white-space:nowrap}
+.white:focus-visible{outline-offset:3px}
+main{overflow:auto;outline:0}
+.hero{height:calc(100vh - 170px);min-height:400px;position:relative;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;padding:0 36px 44px}
+.hero>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#000 0,#0007 26%,#0000 58%)}
+.hero>*:not(img){position:relative;z-index:1}
+h1{font-size:clamp(40px,7vw,96px);line-height:.98;letter-spacing:-.045em;font-weight:700;margin:0 0 14px;max-width:12ch}
+.hero p{font-size:19px;margin:0 0 22px;color:#e2e2e2}
+.row{display:flex;gap:26px;align-items:center;flex-wrap:wrap}
+.row label{width:270px;font-size:14px;color:#ddd}.row input{width:100%;accent-color:#fff;display:block;margin:7px 0 4px}
+.row label span{display:flex;justify-content:space-between}
+.person>img{left:auto;width:min(50%,600px);object-position:50% 40%}
+.person::after{background:linear-gradient(0deg,#000 0,#0000 40%),linear-gradient(90deg,#000 50%,#0000 76%)}
+.sec{padding-top:52px}.sec h2{font-size:34px;letter-spacing:-.03em;line-height:1.1;margin:0}
+.sec header{all:unset;display:flex;align-items:baseline;gap:16px;padding:0 36px 16px;flex-wrap:wrap}.sec header span{color:var(--soft)}
+.grid{display:grid;grid-template-columns:repeat(6,1fr);grid-auto-rows:13.2vw;grid-auto-flow:dense;gap:3px}
+.t{position:relative;overflow:hidden;background:#111}.t img,.poster img{width:100%;height:100%;object-fit:cover;display:block;transition:opacity .15s}
+.t:hover img,.poster:hover img{opacity:.75}
+.t.b{grid-column:span 3;grid-row:span 2}.t.m{grid-column:span 2}
+.t b{position:absolute;right:10px;bottom:8px;font-size:13px;font-weight:600;text-shadow:0 0 4px #000,0 0 2px #000}
+.page{padding-top:108px}.page h1{font-size:64px;padding:0 36px;max-width:none}.page>p{padding:0 36px;color:var(--soft);margin:0 0 26px;font-size:18px}
+.posters{display:grid;gap:3px;grid-template-columns:repeat(4,1fr)}.posters.e{grid-template-columns:repeat(2,1fr)}
+.poster{position:relative;aspect-ratio:3/4;overflow:hidden;background:#111}.e .poster{aspect-ratio:16/9}
+.poster span{position:absolute;inset:auto 0 0;padding:70px 24px 20px;background:linear-gradient(0deg,#000d,#0000);font-size:30px;font-weight:700;letter-spacing:-.03em;line-height:1.15}
+.poster small{display:block;font-size:15px;font-weight:400;letter-spacing:0;color:#ddd;margin-top:4px}
+footer{padding:9px 36px 10px;border-top:1px solid var(--line)}
+.ft{display:flex;gap:20px;font-size:14px;color:var(--soft)}.ft strong{color:#fff;margin-right:auto}.ft button{color:#fff;text-decoration:underline}
+canvas{width:100%;height:78px;display:block;cursor:pointer}
+dialog{border:0;padding:0;margin:0;background:#000;color:#fff;width:100vw;height:100vh;max-width:none;max-height:none}
+dialog img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+dialog div{position:absolute;inset:auto 0 0;padding:60px 36px 26px;display:flex;align-items:center;gap:22px;background:linear-gradient(0deg,#000,#0000)}
+dialog p{margin:0 auto 0 0}dialog button:not(.white){padding:10px 4px}
+body{font-variant-numeric:tabular-nums}
+.stack{display:grid;grid-template-columns:270px 1fr;gap:26px;padding:20px 0 20px 36px;border-top:1px solid #2b2b2b;align-items:center}
+.stack h2{font-size:25px;letter-spacing:-.03em;line-height:1.1;margin:0 0 7px}.stack p{margin:0;font-size:14px;color:var(--soft)}.stack p+p{color:#fff;margin-top:7px}
+.stack>button:hover h2{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px}
+.strip{display:grid;grid-template-columns:repeat(6,1fr);grid-auto-rows:112px;gap:3px}
+.rest{background:#161616;font-size:17px;font-weight:600;text-align:center}.rest small{display:block;font-weight:400;font-size:13px;color:var(--soft)}.rest:hover{background:#fff;color:#000}.rest:hover small{color:#333}
+.stack.open{display:block;padding-left:0}.stack.open>button{padding:0 36px 16px}
+.lead{padding:30px 36px 18px;display:flex;align-items:baseline;gap:16px;flex-wrap:wrap}.lead h2{font-size:34px;letter-spacing:-.03em;margin:0}.lead span{color:var(--soft)}
+.library.hero{height:calc(72vh - 130px);min-height:380px}
+#pm{position:fixed;top:72px;right:36px;width:330px;background:#000;border:1px solid #555;z-index:4;padding:16px}
+#pm img{width:100%;height:130px;object-fit:cover;display:block;margin-bottom:8px}#pm p{margin:0 0 6px;font-size:14px;color:var(--soft)}
+#pm button{display:block;width:100%;padding:10px 0;border-top:1px solid #333;font-weight:600}#pm button small{display:block;font-weight:400;color:var(--soft);font-size:13px}#pm button:hover{text-decoration:underline}
+dl{margin:0;display:grid;grid-template-columns:auto auto;font-size:14px}
+dt,dd{margin:0;padding:7px 0;border-top:1px solid #ffffff38}dt{color:#c4c4c4;padding-right:34px}dd{text-align:right}
+.hero dl{position:absolute!important;right:36px;bottom:44px;width:290px}
+.t i{position:absolute;inset:auto 0 0;padding:34px 12px 9px;font-style:normal;font-size:13px;line-height:1.4;background:linear-gradient(0deg,#000e,#0000);opacity:0;transition:opacity .12s;white-space:nowrap;overflow:hidden}
+.t:hover i,.t:focus-visible i{opacity:1}.t:hover b,.t:focus-visible b{opacity:0}
+.t:hover{outline:1px solid #fff;outline-offset:-1px}
+.t em{position:absolute;left:10px;top:8px;font-style:normal;font-size:13px;text-shadow:0 0 4px #000,0 0 2px #000}
+#scan{position:fixed;right:0;bottom:118px;width:430px;max-width:100vw;background:#000;border:1px solid #444;border-right:0;padding:20px 36px 18px 22px;z-index:3}
+#scan h2{font-size:20px;letter-spacing:-.02em;margin:0 0 12px}
+.st{display:grid;grid-template-columns:1fr auto;font-size:14px;padding:5px 0 9px}.st span{color:var(--soft)}
+.st progress{grid-column:1/3;width:100%;height:2px;appearance:none;border:0;background:#333;margin-top:6px}
+.st progress::-webkit-progress-bar{background:#333}.st progress::-webkit-progress-value{background:#fff}.st progress::-moz-progress-bar{background:#fff}
+#scan dl{margin-top:10px}#scan dd,#scan dt{border-color:#333}
+dialog[open]{display:grid;grid-template-columns:1fr 330px}dialog figure{margin:0;min-width:0;min-height:0;position:relative}
+dialog aside{border-left:1px solid #333;padding:28px 24px;overflow:auto}dialog aside h2{font-size:22px;letter-spacing:-.02em;margin:0 0 18px;overflow-wrap:anywhere}
+dialog aside dd{overflow-wrap:anywhere}dialog aside dt,dialog aside dd{border-color:#333}
+@media(max-width:820px){.stack{grid-template-columns:1fr;gap:12px;padding-left:0}.stack>button{padding:0 16px}.strip{grid-template-columns:repeat(3,1fr)}.lead{padding-left:16px}#pm{right:16px}.hero dl{display:none}#scan{padding-right:16px}dialog[open]{grid-template-columns:1fr;grid-template-rows:1fr auto}dialog aside{border:0;border-top:1px solid #333}header{gap:14px;padding:14px 16px 30px;flex-wrap:wrap}.search{order:5;width:100%;margin:0}.white{height:40px;padding:0 16px}header #byphoto{margin-left:auto}.hero,.page h1,.page>p,.sec header,footer{padding-left:16px;padding-right:16px}.grid{grid-template-columns:repeat(2,1fr);grid-auto-rows:34vw}.t.b,.t.m{grid-column:span 2}.posters,.posters.e{grid-template-columns:1fr 1fr}.posters.e{grid-template-columns:1fr}.page{padding-top:130px}.person>img{width:100%}.person::after{background:linear-gradient(0deg,#000 10%,#0003)}.poster span{font-size:24px}#ftr{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<header><button data-v="library">Library</button><button data-v="people">People</button><button data-v="events">Events</button><input class="search" id="q" aria-label="Search" placeholder="Names, dates, or text inside photos"><button class="white" id="byphoto">Search by photo</button></header>
+<main id="m" tabindex="-1"></main>
+<footer><div class="ft"><strong id="ftl"></strong><span id="ftr"></span><button id="more" aria-expanded="false" aria-controls="scan">Scan details</button><button id="pause">Pause</button></div><canvas id="c" role="img" aria-label="Files per month, 2008 to 2026"></canvas></footer>
+<section id="pm" aria-label="Search by photo" hidden></section>
+<section id="scan" aria-label="Scan details" hidden></section>
+<dialog id="d"><figure><img id="di" alt=""><div><p id="dt"></p><button id="prev">Previous</button><button id="next">Next</button><button class="white" id="close">Close</button></div></figure><aside id="dm"></aside></dialog>
+<script>
+const $=i=>document.getElementById(i),MN='January February March April May June July August September October November December'.split(' ');
+const rnd=s=>{let k=0;return()=>{k++;const x=Math.sin(s*127.1+k*311.7)*43758.5453;return x-Math.floor(x)}};
+// name, year, month, day, files, scene, colour, has certificates
+const E=[["Family trip to the coast",2025,7,19,486,"coast","#ff8b5e"],["Company workshop",2024,10,6,214,"city","#7c9bff"],["Training certificates",2023,4,12,58,"stage","#e8bd68",1],["New office opening",2022,1,27,341,"city","#58c4d6"],["Graduation ceremony",2019,5,14,612,"stage","#b98cff",1],["Mountain weekend",2016,8,3,275,"mtn","#8fd0b6"],["Eid with the family",2013,7,8,398,"lantern","#ffb545"]];
+const P=["Sara","Omar","Lina","Yusuf","Maya","Daniel","Hana","Adam"],SK=["#d9a67f","#a8704a","#e6b995","#7b4a30","#c58d64","#ecc6a6","#976040","#bd8259"],BG=["#b0492f","#2b5f85","#a8843a","#2f6b52","#6b4590","#75706a","#8c3558","#33498c"];
+const svg=s=>"data:image/svg+xml,"+encodeURIComponent(s);
+const person=(x,y,k,c)=>`<g transform="translate(${x} ${y}) scale(${k})"><path d="M-30 80C-30 42-20 32-8 29V18C-18 12-19-18 0-20 19-18 18 12 8 18V29C20 32 30 42 30 80z" fill="#07070a"/><path d="M8 29C20 32 30 42 30 80M1-20C19-18 18 12 8 18" fill="none" stroke="${c}" stroke-width="1.6" opacity=".8"/></g>`;
+const ridge=(r,y,a,f,o=1)=>{let d=`M0 180V${y}`;for(let x=0;x<=320;x+=16)d+=`L${x} ${(y+Math.sin(x/31+r()*1.2+a)*a*.6+(r()-.5)*a*.5).toFixed(1)}`;return`<path d="${d}V180z" fill="${f}" opacity="${o}"/>`};
+function scene(i,seed,who,big){const [,,,,,k,c]=E[i],r=rnd(seed+3),sx=60+r()*200,sy=62+r()*30;let b="",df=`<radialGradient id="s"><stop stop-color="#fff3d6"/><stop offset=".16" stop-color="${c}" stop-opacity=".85"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></radialGradient>`;
+ const sky=(a,m,z)=>{df+=`<linearGradient id="k" x2="0" y2="1"><stop stop-color="${a}"/><stop offset=".55" stop-color="${m}"/><stop offset="1" stop-color="${z}"/></linearGradient>`;b+=`<path d="M0 0h320v180H0z" fill="url(#k)"/>`};
+ if(k=="coast"){sky("#101c38","#b64e3c","#f3a261");b+=`<circle cx="${sx}" cy="${sy+20}" r="95" fill="url(#s)"/><circle cx="${sx}" cy="${sy+22}" r="12" fill="#fff0cf"/><path d="M0 108h320v72H0z" fill="#17273f"/>`;for(let j=0;j<26;j++){const y=110+j*2.6,w=(6+j*1.6)*(.5+r());b+=`<path d="M${sx-w+(r()-.5)*12} ${y}h${w*2}" stroke="#ffb27a" stroke-width="${.5+j*.04}" opacity="${.75-j*.02}"/>`}b+=ridge(r,104,10,"#0c1526",.95).replace("V180z","V109H0z")+`<path d="M0 164Q120 ${150+r()*10} 320 170V180H0z" fill="#060a12"/>`}
+ else if(k=="mtn"){sky("#25424c","#86aba3","#e9d9b4");b+=`<circle cx="${sx}" cy="${sy}" r="80" fill="url(#s)" opacity=".7"/>`+ridge(r,78,24,"#6c9390")+ridge(r,100,20,"#43696c")+ridge(r,124,16,"#21424a")+ridge(r,150,9,"#0a1c22")}
+ else if(k=="city"){sky("#03050d",i==1?"#14234f":"#0d3b49",c);for(let L=0;L<2;L++)for(let x=-6;x<320;){const w=14+r()*22,h=(L?38:65)+r()*60,y=165-h;b+=`<path d="M${x} ${y}h${w}V180H${x}z" fill="${L?"#05070e":"#101a33"}"/>`;for(let a=x+3;a<x+w-3;a+=5)for(let q=y+5;q<165;q+=7)if(r()<.28)b+=`<path d="M${a} ${q}h2.4v3h-2.4z" fill="${r()<.7?"#ffd690":c}" opacity="${.4+r()*.6}"/>`;x+=w+2}b+=`<path d="M0 162h320v18H0z" fill="#05070e"/>`}
+ else if(k=="stage"){sky("#050407","#191320","#2b2030");df+=`<linearGradient id="l" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".7"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient>`;for(let j=0;j<5;j++){const x=30+j*65+r()*12,t=x+(r()-.5)*120;b+=`<path d="M${x-2} 0h4L${t+34} 150H${t-34}z" fill="url(#l)" opacity="${.3+r()*.45}"/>`}b+=`<ellipse cx="160" cy="138" rx="180" ry="24" fill="${c}" opacity=".35"/>`;for(let j=0;j<15;j++)b+=`<circle cx="${j*23+r()*9}" cy="${163+r()*8}" r="10" fill="#040305"/><path d="M${j*23-13} 182q17-22 36 0z" fill="#040305"/>`}
+ else{sky("#070512","#23143a","#6b3320");for(let j=0;j<13;j++){const x=r()*320,y=12+r()*95,z=.4+r()*1.1;b+=`<path d="M${x} 0V${y}" stroke="#000" opacity=".5"/><circle cx="${x}" cy="${y+8*z}" r="${30*z}" fill="url(#s)" opacity=".75"/><path d="M${x-5*z} ${y}h${10*z}l${3*z} ${8*z}-${5*z} ${10*z}h-${6*z}l-${5*z}-${10*z}z" fill="#ffe0a0"/>`}b+=ridge(r,160,5,"#08050c")}
+ const n=who!=null?1+(r()*2|0):big?2:(r()*4|0);for(let j=0;j<n;j++){const z=who!=null?1:big?.5:.55+r()*.35,x=who!=null?120+j*95+(r()-.5)*20:big?205+j*32:320*(j+1)/(n+1),y=182-80*z;b+=person(x,y,z,c);if(who!=null&&!j)b+=`<path d="M${x-24} ${y-14}v-12h12M${x+12} ${y-26}h12v12M${x+24} ${y+12}v12h-12M${x-12} ${y+24}h-12v-12" fill="none" stroke="#fff" stroke-width="1.8"/>`}
+ return svg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" width="1600" height="900" preserveAspectRatio="xMidYMid slice"><defs>${df}</defs>${b}</svg>`)}
+const doc=(c,hl)=>svg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" width="1600" height="900" preserveAspectRatio="xMidYMid slice"><path d="M0 0h320v180H0z" fill="#131110"/><path d="M78 14h164v152H78z" fill="#f6f0e2"/><path d="M85 21h150v138H85z" fill="none" stroke="${c}" stroke-width="2"/>${hl?`<path d="M104 43h112v27H104z" fill="#ffe27a"/>`:""}<text x="160" y="62" text-anchor="middle" font-family="Georgia" font-size="19" fill="#26211b">Certificate</text><path d="M110 82h100M122 94h76M134 106h52" stroke="#a59b89" stroke-width="2.4"/><circle cx="160" cy="135" r="11" fill="${c}"/></svg>`);
+const HAIR=["M95 150C80 60 220 60 206 150 214 220 214 260 200 290L188 160Q150 130 112 160L102 290C86 260 86 220 95 150z","M102 140C98 78 204 78 198 140 180 112 130 112 102 140z","M96 160C78 70 222 66 204 160 212 190 206 210 198 214L190 150Q140 140 124 122 118 150 110 160L104 214C92 206 90 190 96 160z","M100 136C96 84 204 84 200 136 190 108 112 106 100 136z"];
+const face=i=>svg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400" width="900" height="1200" preserveAspectRatio="xMidYMid slice"><defs><radialGradient id="a" cx=".72" cy=".35" r=".8"><stop stop-color="${BG[i]}"/><stop offset="1" stop-color="#050505"/></radialGradient><linearGradient id="f"><stop stop-color="#120b09"/><stop offset=".45" stop-color="${SK[i]}" stop-opacity=".75"/><stop offset="1" stop-color="${SK[i]}"/></linearGradient><linearGradient id="t"><stop stop-color="#030303"/><stop offset="1" stop-color="${BG[i]}"/></linearGradient></defs><path d="M0 0h300v400H0z" fill="url(#a)"/><path d="M20 400C24 300 80 276 126 262h48c46 14 102 38 106 138z" fill="url(#t)"/><path d="M128 210h44v54q-22 22-44 0z" fill="#120b09"/><path d="M128 210h44v54q-22 22-44 0z" fill="url(#f)" opacity=".7"/><path d="M104 140C104 92 196 92 196 140 198 196 176 236 150 236S102 196 104 140z" fill="#120b09"/><path d="M104 140C104 92 196 92 196 140 198 196 176 236 150 236S102 196 104 140z" fill="url(#f)"/><path d="${HAIR[[0,1,2,3,0,1,2,3][i]]}" fill="#0b0807"/></svg>`);
+const date=e=>`${e[3]} ${MN[e[2]-1]} ${e[1]}`,mi=e=>(e[1]-2008)*12+e[2]-1,has=(i,p)=>(i+p)%2==0;
+let view="library",who=null,at=0,shots=[],cur=0;
+const N=228,r0=rnd(7),bars=Array.from({length:N},(_,i)=>(.06+r0()*.2)*(.45+i/N*.75));E.forEach(e=>bars[mi(e)]=.45+e[4]/1150);
+const inM=(p,i)=>E.some((e,j)=>has(j,p)&&mi(e)==i)||!E.some(e=>mi(e)==i)&&rnd(i*3.7+p*91)()<.28;
+function draw(h){const c=$("c"),d=devicePixelRatio||1,W=c.clientWidth;c.width=W*d;c.height=78*d;const x=c.getContext("2d"),bw=W/N,k=h??mi(E[at]);x.scale(d,d);x.fillStyle='#262626';for(let y=0;y<19;y++)x.fillRect(Math.round(y*12*bw),0,1,62);for(const g of [15,30,45])x.fillRect(0,g,W,1);
+ bars.forEach((b,i)=>{const e=E.find(e=>mi(e)==i);x.fillStyle=who!=null?(inM(who,i)?"#fff":"#383838"):e?e[6]:"#6a6a6a";x.fillRect(i*bw,60-b*54,Math.max(1,bw-1.5),b*54)});x.fillStyle="#fff";x.fillRect(k*bw+bw/2-.5,0,1,62);x.fillRect(k*bw+bw/2-3,0,6,3);
+ x.fillStyle="#b4b4b4";x.font='12px "Helvetica Neue","Segoe UI",sans-serif';for(let y=0;y<19;y+=W<700?5:2)x.fillText(2008+y,y*12*bw+(y?4:0),75);
+ $("ftl").textContent=`${MN[k%12]} ${2008+(k/12|0)}, ${((E.find(e=>mi(e)==k)||[])[4]??Math.round(bars[k]*900)).toLocaleString()} files`+(who!=null&&inM(who,k)?`, ${P[who]} is here`:"")}
+const CAM=["Canon EOS R6","iPhone 15 Pro","Nikon D750","Samsung S22"],rows=o=>"<dl>"+Object.entries(o).map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join("")+"</dl>";
+function meta(i,k,t){const q=rnd(i*97+k*13+2),e=E[i],h=9+(k/2|0)%9,mm=String(q()*60|0).padStart(2,0),n=4100+i*300+k,o={File:t=="doc"?`Certificate_${n}.pdf`:t=="video"?`MVI_${n}.MP4`:`IMG_${n}.JPG`,Date:date(e),Time:`${String(h).padStart(2,0)}:${mm}`,"Date source":t=="doc"?"File name":t=="video"?"Inside the video":"Inside the photo",Size:t=="video"?`${40+(q()*300|0)} MB`:t=="doc"?`${200+(q()*600|0)} KB`:`${(3+q()*9).toFixed(1)} MB`};if(t=="photo")Object.assign(o,{Camera:CAM[(i+k%2)%4],Pixels:"6000 × 4000"});if(t=="doc")o["Text found"]="Yes";o.Drive=i%2?"External, Archive 2TB":"Internal";o.Folder=`${e[1]}/${e[0]}`;return o}
+const stat=i=>{const t=E[i][4],v=t*.14|0,d=E[i][7]?t*.2|0:0;return rows({Photos:t-v-d,Videos:v,Documents:d,"People found":3+i*2,"Total size":`${(t*.021).toFixed(1)} GB`,"First to last":"09:04 to 18:52"})};
+function grid(i,n,flat,text){let h="";for(let k=0;k<n;k++){const dc=text||who==null&&E[i][7]&&k%4==1,v=!dc&&k%6==3,src=dc?doc(E[i][6],text):scene(i,i*60+k+1+(who==null?0:500+who*37),who),cls=flat?"":k==0?"b":[4,7,12].includes(k)?"m":"";const m=meta(i,k,dc?"doc":v?"video":"photo");shots.push([src,`${E[i][0]}, ${date(E[i])}`,m]);h+=`<button class="t ${cls}" data-s="${shots.length-1}" aria-label="Open ${dc?"document":v?"video":"photo"} from ${E[i][0]}"><img src="${src}" alt="">${who!=null?`<em>${k%4==2?"Possible match":"Strong match"}</em>`:""}${dc?"<b>PDF</b>":v?`<b>0:${14+k*3}</b>`:""}<i>${m.File}<br>${m.Time}, ${m.Size}</i></button>`}return flat?h:`<div class="grid">${h}</div>`}
+const CLUE=["Beach, 3 people, folder name","City offices, 5 people","“Certificate” read in 11 documents","City offices, 9 people","“Certificate” read in 122 documents","Mountains, 13 people","Lanterns, 15 people, Eid 2013"];
+let op=null,like=null,word="";
+const num=n=>n.toLocaleString();
+// one closed row: what it is, why it belongs together, a few previews, and how many are hidden
+const stack=(i,{title,sub,clue,total,act,text}={})=>{total??=E[i][4];const A=act||`data-e="${i}"`;return`<section class="stack" data-i="${i}"><button ${A}><h2>${title||E[i][0]}</h2><p>${sub||`${date(E[i])}, ${num(total)} files`}</p><p>${clue||CLUE[i]}</p></button><div class="strip">${grid(i,5,1,text)}<button class="rest" ${A}>+${num(total-5)}<small>${act?"Show all":"Open event"}</small></button></div></section>`};
+const lead=(t,d)=>`<div class="lead"><h2>${t}</h2><span>${d}</span></div>`;
+function show(only){shots=[];$("pm").hidden=true;document.querySelectorAll("[data-v]").forEach(b=>b.setAttribute("aria-current",who==null&&!like&&b.dataset.v==view));let h;
+ const all=E.map((e,i)=>i);
+ if(who!=null){h=`<div class="hero person"><img src="${face(who)}" alt=""><h1>${P[who]}</h1><p><span id="cnt">1,284</span> files include ${P[who]}, alone or with others</p><div class="row"><label>Match strictness<input id="st" type="range" value="60"><span><span>More results</span><span>Closer match</span></span></label><button class="white" id="x">Clear search</button></div></div>`+lead("Every file, by event","Open a row to see all of it")+all.filter(i=>has(i,who)).map(i=>stack(i,{total:E[i][4]/5|0,clue:`With ${P[(who+1)%8]}, ${P[(who+3)%8]} and others`,act:`data-x="${i}"`})).join("")+stack(0,{title:"Not sure",sub:`26 files that may be ${P[who]}`,clue:"Check these and answer yes or no",total:26,act:'data-x="0"'})}
+ else if(like=="place")h=`<div class="page"><h1>Same place</h1><p>Photos that look like the place in your picture. <button class="white" id="x">Clear search</button></p>${[3,1].map((i,n)=>stack(i,{clue:n?"Possible match: similar buildings":"Strong match: same buildings and location",total:n?64:118,act:`data-x="${i}"`})).join("")}</div>`;
+ else if(like=="similar")h=`<div class="page"><h1>Similar pictures</h1><p>Pictures that look close to yours, including copies. <button class="white" id="x">Clear search</button></p>${[0,5].map(i=>stack(i,{clue:i?"Similar colours and scene":"4 copies, 92 similar",total:i?31:96,act:`data-x="${i}"`})).join("")}</div>`;
+ else if(word)h=`<div class="page"><h1>“${word}”</h1><p>Found in text inside photos and documents.</p>${[2,4].map(i=>stack(i,{total:i==2?11:122,clue:"Text is marked on each result",act:`data-x="${i}" data-t="1"`,text:1})).join("")}</div>`;
+ else if(op!=null){at=op;h=`<div class="hero" data-i="${op}"><img src="${scene(op,op+1,null,1)}" alt=""><h1>${E[op][0]}</h1><p>${date(E[op])}, ${num(E[op][4])} files</p><button class="white" id="back">Back to library</button>${stat(op)}</div>`+[["Morning","09:04 to 11:40",.3],["Afternoon","12:15 to 16:30",.45],["Evening","17:05 to 18:52",.25]].map(([t,d,f],j)=>stack(op,{title:t,sub:`${d}, ${num(Math.round(E[op][4]*f))} files`,clue:["Arrival, 2 people","Most photos, all people","Group photos"][j],total:Math.round(E[op][4]*f),act:`data-x="${op}"`})).join("")}
+ else if(view=="people")h=`<div class="page"><h1>People</h1><p>Choose someone to see every photo and video they appear in.</p><div class="posters">${P.map((p,i)=>`<button class="poster" data-p="${i}"><img src="${face(i)}" alt=""><span>${p}<small>${num(1284-i*137)} files</small></span></button>`).join("")}</div></div>`;
+ else if(view=="events")h=`<div class="page"><h1>Events</h1><p>Suggested from dates, places, folders and text in photos. You can rename any of them.</p><div class="posters e">${E.map((e,i)=>`<button class="poster" data-e="${i}"><img src="${scene(i,i+1,null,1)}" alt=""><span>${e[0]}<small>${date(e)}, ${e[4]} files</small></span></button>`).join("")}</div></div>`;
+ else if(only)h=only.length?`<div class="page"><h1>${only.length} ${only.length==1?"event":"events"}</h1><p>Matching your search.</p>${only.map(i=>stack(i)).join("")}</div>`:`<div class="page"><h1>No matches</h1><p>Try a person's name, an event, a year such as 2019, or a word inside a photo such as certificate.</p></div>`;
+ else h=`<div class="hero library" data-i="0"><img src="${scene(0,1,null,1)}" alt=""><h1>${E[0][0]}</h1><p>Latest event, ${date(E[0])}</p><button class="white" data-e="0">Open event</button>${stat(0)}</div>`+lead("All events","310,000 files in closed rows. Open only what you need.")+all.map(i=>stack(i)).join("")+stack(5,{title:"Files without an event",sub:"March 2017, 1,204 files",clue:"No clear date or place, grouped by month and folder",total:1204,act:'data-x="5"'});
+ $("m").innerHTML=h;$("m").scrollTop=0;document.querySelector("body>header").classList.remove("solid");draw()}
+const reset=()=>{who=null;like=null;word="";op=null};
+const pick=k=>{cur=(k+shots.length)%shots.length;$("di").src=shots[cur][0];$("dt").textContent=shots[cur][1];const {File,...o}=shots[cur][2];$("dm").innerHTML=`<h2>${File}</h2>`+rows(o)};
+document.onclick=e=>{const b=e.target.closest("button");if(!b)return;const D=b.dataset,I=b.id;
+ if(I!="byphoto"&&!$("pm").contains(b))$("pm").hidden=true;
+ if(D.v){view=D.v;reset();at=0;$("q").value="";show()}else if(D.p){reset();who=+D.p;show()}else if(D.e){reset();op=+D.e;show()}
+ else if(D.x){const z=b.closest(".stack"),i=+D.x,o=z.classList.toggle("open");z.lastElementChild.remove();z.insertAdjacentHTML("beforeend",o?grid(i,16,0,D.t):`<div class="strip">${grid(i,5,1,D.t)}<button class="rest" data-x="${i}" ${D.t?'data-t="1"':""}>Show all</button></div>`);if(o)z.lastElementChild.insertAdjacentHTML("beforeend",`<button class="rest t m" data-x="${i}" ${D.t?'data-t="1"':""} style="grid-column:1/-1;height:52px">Close this group</button>`)}
+ else if(D.l){reset();at=0;if(D.l=="person")who=0;else if(D.l=="day")op=0;else like=D.l;show()}else if(D.s){pick(+D.s);$("d").showModal()}
+ else if(I=="byphoto"){const z=$("pm");z.hidden=!z.hidden;z.innerHTML=`<img src="${scene(3,9,0)}" alt=""><p>Sample photo. What should I look for?</p>`+[["person","Same person","Every file with this face"],["place","Same place","Other photos taken there"],["similar","Similar picture","Copies and close matches"],["day","Same event","Everything from that day"]].map(([k,t,d])=>`<button data-l="${k}">${t}<small>${d}</small></button>`).join("")}else if(I=="x"||I=="back"){reset();$("q").value="";view="library";show()}else if(I=="prev")pick(cur-1);else if(I=="next")pick(cur+1);else if(I=="close")$("d").close();else if(I=="more"){const z=$("scan");z.hidden=!z.hidden;b.setAttribute("aria-expanded",!z.hidden)}else if(I=="pause"){run=!run;b.textContent=run?"Pause":"Resume";live()}};
+$("d").onkeydown=e=>{if(e.key=="ArrowLeft")pick(cur-1);if(e.key=="ArrowRight")pick(cur+1)};
+const mon=e=>Math.min(N-1,e.offsetX/$("c").clientWidth*N|0);
+$("c").onmousemove=e=>draw(mon(e));$("c").onmouseleave=()=>draw();
+$("c").onclick=e=>{const m=mon(e),i=E.map((_,i)=>i).filter(i=>who==null||has(i,who)).sort((a,b)=>Math.abs(mi(E[a])-m)-Math.abs(mi(E[b])-m))[0];at=i;if(who!=null){$("m").scrollTop=document.querySelector(`.stack[data-i="${i}"]`).offsetTop-90;draw()}else{reset();view="library";show();at=i;$("m").scrollTop=document.querySelector(`.stack[data-i="${i}"]`).offsetTop-90;draw()}};
+const solid=()=>document.querySelector("body>header").classList.toggle("solid",$("m").scrollTop>60);
+$("m").onscroll=()=>{solid();if(op!=null||like||word||view!="library"&&who==null)return;let n=at;document.querySelectorAll("[data-i]").forEach(s=>{if(s.offsetTop<=$("m").scrollTop+200)n=+s.dataset.i});if(n!=at){at=n;draw()}};
+$("m").oninput=e=>{if(e.target.id=="st")$("cnt").textContent=Math.round(2100-e.target.value*13.6).toLocaleString()};
+$("q").oninput=e=>{const q=e.target.value.trim().toLowerCase(),p=P.findIndex(n=>n.toLowerCase()==q);reset();who=p>=0?p:null;view="library";at=0;if(q.length>3&&("certificate".startsWith(q)||"شهادة".startsWith(q)))word=q;show(q&&p<0?E.map((_,i)=>i).filter(i=>(E[i][0]+" "+date(E[i])).toLowerCase().includes(q)):null)};
+let run=true,done=120400,faces=214380,sp=38;
+function live(){const f=n=>n.toLocaleString();$("ftr").textContent=`${run?"Scanning":"Paused at"} ${f(done)} of 310,000${run?`, ${sp} files per second`:""}`;
+ $("scan").innerHTML=`<h2>${run?"Scan in progress":"Scan paused"}</h2>`+[["Files listed",310000],["Dates read",310000],["Previews made",188210+done-120400],["Faces checked",done],["Document text read",9120]].map(([n,v])=>{const t=n=="Document text read"?24600:310000;return`<div class="st">${n}<span>${f(v)} of ${f(t)}</span><progress value="${v}" max="${t}" aria-label="${n}"></progress></div>`}).join("")+rows({"Faces found":f(faces),Speed:run?`${sp} files per second`:"Paused","Memory used":"412 MB","Internal drive":"Connected","Archive 2TB":"Connected"})}
+setInterval(()=>{if(!run)return;sp=34+Math.random()*9|0;done+=sp;faces+=sp*1.8|0;live()},1000);
+onresize=()=>draw();show();live();
+</script></body></html>
