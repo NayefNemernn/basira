@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/mf-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+debug = "line-tables-only"
+
+# The maths is far too slow to test without optimisation.
+[profile.dev]
+opt-level = 1
