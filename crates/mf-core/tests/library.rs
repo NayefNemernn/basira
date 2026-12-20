@@ -67,3 +67,19 @@ fn opens_in_arabic_folder() {
     std::fs::create_dir(&p).unwrap();
     assert!(Library::open(&p.join("i.db")).is_ok());
 }
+#[test]
+fn keeps_files_from_the_same_second_and_odd_dates() {
+    let (l, _d) = lib_with(&[("same a", 5), ("same b", 5), ("same old", -2_000_000_000), ("same broken", i64::MAX), ("same c", 5)]);
+    assert_eq!(l.count().unwrap(), 5);
+    let found = names(l.search("same", 10));
+    assert_eq!((found.len(), &found[0][..], &found[4][..]), (5, "same broken", "same old"));
+    assert_eq!(names(l.between(5, 6, 10)).len(), 3);
+    assert_eq!(l.search("broken", 1).unwrap()[0].taken_at, i64::MAX);
+}
+#[test]
+fn older_files_added_later_stay_in_order() {
+    let (mut l, _d) = lib_with(&[("img new", 300), ("img old", 100)]);
+    l.insert_all([rec("img middle", 200, ""), rec("img oldest", 50, "")].into_iter()).unwrap();
+    assert_eq!(names(l.search("img", 3)), ["img new", "img middle", "img old"]);
+    assert_eq!(names(l.between(0, 250, 9)), ["img middle", "img old", "img oldest"]);
+}

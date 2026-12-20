@@ -62,6 +62,18 @@ fn hit(row: &Row) -> Result<FileHit> {
     Ok(FileHit { id: row.get(0)?, name: row.get(1)?, taken_at: row.get(2)? })
 }
 
+/// Room for this many files dated to the same second.
+const PER_SECOND: i64 = 1 << 24;
+
+/// The first id for files of this second. Ids rise with the date, so the search index is
+/// already in date order and common words need no sorting. Dates outside the years 1 to 9999
+/// are placed at the nearest end.
+fn first_id(taken_at: i64) -> i64 {
+    const YEAR_1: i64 = -62_135_596_800;
+    const YEAR_9999: i64 = 253_402_300_799;
+    (taken_at.clamp(YEAR_1, YEAR_9999) - YEAR_1) * PER_SECOND
+}
+
 impl Library {
     pub fn open(path: &Path) -> Result<Library> {
         let db = Connection::open(path)?;
@@ -72,9 +84,8 @@ impl Library {
              CREATE TABLE IF NOT EXISTS files (
                  id INTEGER PRIMARY KEY, name TEXT NOT NULL, folder TEXT NOT NULL,
                  kind INTEGER NOT NULL, taken_at INTEGER NOT NULL, size INTEGER NOT NULL);
-             CREATE INDEX IF NOT EXISTS files_by_date ON files (taken_at);
              CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
-                 name, folder, text, content = '',
+                 name, folder, text, content = '', prefix = '1 2 3',
                  tokenize = 'unicode61 remove_diacritics 2');",
         )?;
         Ok(Library { db })
@@ -82,16 +93,24 @@ impl Library {
 
     /// Adds all files, or none of them if something fails.
     pub fn insert_all(&mut self, files: impl Iterator<Item = FileRecord>) -> Result<()> {
+        // The text index is written much faster in id order.
+        let mut files: Vec<_> = files.collect();
+        files.sort_by_key(|f| f.taken_at);
         let tx = self.db.transaction()?;
         {
             let mut file = tx.prepare(
-                "INSERT INTO files (name, folder, kind, taken_at, size) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO files (id, name, folder, kind, taken_at, size) VALUES (?, ?, ?, ?, ?, ?)",
             )?;
+            let mut last_id = tx.prepare("SELECT max(id) FROM files WHERE id >= ? AND id < ?")?;
             let mut words =
                 tx.prepare("INSERT INTO words (rowid, name, folder, text) VALUES (?, ?, ?, ?)")?;
             for f in files {
                 let size = i64::try_from(f.size).unwrap_or(i64::MAX);
-                let id = file.insert(params![f.name, f.folder, f.kind as i64, f.taken_at, size])?;
+                let first = first_id(f.taken_at);
+                let last: Option<i64> =
+                    last_id.query_row([first, first + PER_SECOND], |row| row.get(0))?;
+                let id = last.map_or(first, |id| id + 1);
+                file.execute(params![id, f.name, f.folder, f.kind as i64, f.taken_at, size])?;
                 words.execute(params![
                     id,
                     normalise(&f.name),
@@ -113,7 +132,7 @@ impl Library {
         self.db
             .prepare_cached(
                 "SELECT f.id, f.name, f.taken_at FROM words w JOIN files f ON f.id = w.rowid
-                 WHERE words MATCH ? ORDER BY f.taken_at DESC LIMIT ?",
+                 WHERE words MATCH ? ORDER BY w.rowid DESC LIMIT ?",
             )?
             .query_map(params![query, limit as i64], hit)?
             .collect()
@@ -124,9 +143,9 @@ impl Library {
         self.db
             .prepare_cached(
                 "SELECT id, name, taken_at FROM files
-                 WHERE taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC LIMIT ?",
+                 WHERE id >= ? AND id < ? ORDER BY id DESC LIMIT ?",
             )?
-            .query_map(params![from, to, limit as i64], hit)?
+            .query_map(params![first_id(from), first_id(to), limit as i64], hit)?
             .collect()
     }
 
