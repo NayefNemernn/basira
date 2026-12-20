@@ -123,13 +123,14 @@ const PER_SECOND: i64 = 1 << 24;
 /// The first order id for files of this second. Order ids rise with the date, so the search
 /// index is already in date order and common words need no sorting. Dates outside the years
 /// 1 to 9999 are placed at the nearest end.
-fn first_id(taken_at: i64) -> i64 {
-    const YEAR_1: i64 = -62_135_596_800;
-    const YEAR_9999: i64 = 253_402_300_799;
+pub(crate) const YEAR_1: i64 = -62_135_596_800;
+pub(crate) const YEAR_9999: i64 = 253_402_300_799;
+
+pub(crate) fn first_id(taken_at: i64) -> i64 {
     (taken_at.clamp(YEAR_1, YEAR_9999) - YEAR_1) * PER_SECOND
 }
 
-fn kind_code(k: Kind) -> i64 {
+pub(crate) fn kind_code(k: Kind) -> i64 {
     match k {
         Kind::Photo => 0,
         Kind::Video => 1,
@@ -138,7 +139,7 @@ fn kind_code(k: Kind) -> i64 {
     }
 }
 
-fn kind_from(code: i64) -> Kind {
+pub(crate) fn kind_from(code: i64) -> Kind {
     match code {
         0 => Kind::Photo,
         1 => Kind::Video,
@@ -147,7 +148,7 @@ fn kind_from(code: i64) -> Kind {
     }
 }
 
-fn source_code(s: DateSource) -> i64 {
+pub(crate) fn source_code(s: DateSource) -> i64 {
     match s {
         DateSource::Inside => 0,
         DateSource::Name => 1,
@@ -189,10 +190,10 @@ fn kind_filter(k: KindFilter) -> i64 {
 }
 
 /// The columns `file_row` reads, in its order. `f` is `files`, `r` is `roots`.
-const ROW_COLUMNS: &str =
+pub(crate) const ROW_COLUMNS: &str =
     "f.key, f.root, f.rel, f.name, f.kind, f.size, f.taken_at, f.date_source, f.state, r.online";
 
-fn file_row(row: &Row) -> Result<FileRow> {
+pub(crate) fn file_row(row: &Row) -> Result<FileRow> {
     let online: bool = row.get(9)?;
     let state = state_from(row.get(8)?);
     Ok(FileRow {
@@ -210,7 +211,7 @@ fn file_row(row: &Row) -> Result<FileRow> {
 }
 
 /// The last part of a path inside a root, and the folders before it.
-fn split_rel(rel: &str) -> (&str, &str) {
+pub(crate) fn split_rel(rel: &str) -> (&str, &str) {
     match rel.rfind('/') {
         Some(at) => (&rel[at + 1..], &rel[..at]),
         None => (rel, ""),
@@ -306,10 +307,19 @@ impl Library {
              CREATE TABLE IF NOT EXISTS files (
                  key INTEGER PRIMARY KEY, order_id INTEGER NOT NULL UNIQUE,
                  root INTEGER NOT NULL, rel TEXT NOT NULL, name TEXT NOT NULL,
+                 folder TEXT NOT NULL,
                  kind INTEGER NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL,
                  taken_at INTEGER NOT NULL, date_source INTEGER NOT NULL,
                  state INTEGER NOT NULL, text TEXT NOT NULL DEFAULT '',
                  UNIQUE (root, rel));
+             CREATE INDEX IF NOT EXISTS files_place ON files (root, folder, order_id);
+             CREATE TABLE IF NOT EXISTS rows (
+                 root INTEGER NOT NULL, folder TEXT NOT NULL, month INTEGER NOT NULL,
+                 first INTEGER NOT NULL, last INTEGER NOT NULL,
+                 photos INTEGER NOT NULL, videos INTEGER NOT NULL, documents INTEGER NOT NULL,
+                 others INTEGER NOT NULL, size INTEGER NOT NULL, uncertain INTEGER NOT NULL,
+                 PRIMARY KEY (root, folder, month));
+             CREATE INDEX IF NOT EXISTS rows_newest ON rows (month, last);
              CREATE TABLE IF NOT EXISTS previews (
                  key INTEGER PRIMARY KEY, small BLOB, cover BLOB);
              CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
@@ -362,17 +372,27 @@ impl Library {
         let mut order: Vec<usize> = (0..batch.len()).collect();
         order.sort_by_key(|&i| batch[i].taken_at);
         let mut keys = vec![0; batch.len()];
+        let mut touched = crate::rows::Touched::default();
         let tx = self.db.transaction()?;
         for i in order {
             let e = &batch[i];
-            let (name, _) = split_rel(&e.rel);
+            let (name, folder) = split_rel(&e.rel);
             let size = i64::try_from(e.size).unwrap_or(i64::MAX);
             let state = state_code(if e.cloud_only { State::CloudOnly } else { State::Ok });
-            let old: Option<(i64, i64, i64, i64)> = tx
-                .prepare_cached("SELECT key, order_id, size, modified FROM files WHERE root = ? AND rel = ?")?
-                .query_row(params![e.root, e.rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            let old: Option<(i64, i64, i64, i64, i64)> = tx
+                .prepare_cached(
+                    "SELECT key, order_id, size, modified, taken_at FROM files WHERE root = ? AND rel = ?",
+                )?
+                .query_row(params![e.root, e.rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
                 .optional()?;
-            if let Some((key, old_order, old_size, old_modified)) = old {
+            match old {
+                Some((.., old_taken)) => {
+                    touched.add(e.root, folder, old_taken);
+                    touched.add(e.root, folder, e.taken_at);
+                }
+                None => touched.add_new(e.root, folder, e.taken_at, e.kind, size, e.date_source),
+            }
+            if let Some((key, old_order, old_size, old_modified, _)) = old {
                 // An edited file needs new previews.
                 if old_size != size || old_modified != e.modified {
                     tx.prepare_cached("DELETE FROM previews WHERE key = ?")?.execute([key])?;
@@ -385,14 +405,14 @@ impl Library {
             let order_id = next_order_id(&tx, e.taken_at)?;
             let fields = params![
                 order_id, e.root, e.rel, name, kind_code(e.kind), size, e.modified,
-                e.taken_at, source_code(e.date_source), state, e.text
+                e.taken_at, source_code(e.date_source), state, e.text, folder
             ];
             keys[i] = match old {
                 Some((key, ..)) => {
                     tx.prepare_cached(
                         "UPDATE files SET order_id = ?1, root = ?2, rel = ?3, name = ?4, kind = ?5,
                          size = ?6, modified = ?7, taken_at = ?8, date_source = ?9, state = ?10,
-                         text = ?11 WHERE key = ?12",
+                         text = ?11, folder = ?12 WHERE key = ?13",
                     )?
                     .execute(rusqlite::params_from_iter(
                         fields.iter().copied().chain(std::iter::once(&key as &dyn rusqlite::ToSql)),
@@ -402,8 +422,8 @@ impl Library {
                 None => {
                     tx.prepare_cached(
                         "INSERT INTO files (order_id, root, rel, name, kind, size, modified,
-                         taken_at, date_source, state, text)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                         taken_at, date_source, state, text, folder)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     )?
                     .execute(fields)?;
                     tx.last_insert_rowid()
@@ -411,6 +431,7 @@ impl Library {
             };
             index_words(&tx, order_id, &e.rel, &e.text)?;
         }
+        touched.refresh(&tx)?;
         tx.commit()?;
         Ok(keys)
     }
@@ -427,29 +448,36 @@ impl Library {
 
     /// Removes files from the library and from search.
     pub fn remove_keys(&mut self, keys: &[i64]) -> Result<()> {
+        let mut touched = crate::rows::Touched::default();
         let tx = self.db.transaction()?;
         for key in keys {
-            let order: Option<i64> = tx
-                .prepare_cached("SELECT order_id FROM files WHERE key = ?")?
-                .query_row([key], |r| r.get(0))
+            let found: Option<(i64, i64, String, i64)> = tx
+                .prepare_cached("SELECT order_id, root, folder, taken_at FROM files WHERE key = ?")?
+                .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                 .optional()?;
-            if let Some(order) = order {
+            if let Some((order, root, folder, taken_at)) = found {
+                touched.add(root, &folder, taken_at);
                 unindex_words(&tx, order)?;
                 tx.prepare_cached("DELETE FROM files WHERE key = ?")?.execute([key])?;
                 tx.prepare_cached("DELETE FROM previews WHERE key = ?")?.execute([key])?;
             }
         }
+        touched.refresh(&tx)?;
         tx.commit()
     }
 
     /// Gives a file a better date. Its key stays the same; its place in date order changes.
     pub fn set_date(&mut self, key: i64, taken_at: i64, source: DateSource) -> Result<()> {
+        let mut touched = crate::rows::Touched::default();
         let tx = self.db.transaction()?;
-        let found: Option<(i64, String, String)> = tx
-            .prepare_cached("SELECT order_id, rel, text FROM files WHERE key = ?")?
-            .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let found: Option<(i64, String, String, i64, i64)> = tx
+            .prepare_cached("SELECT order_id, rel, text, root, taken_at FROM files WHERE key = ?")?
+            .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             .optional()?;
-        if let Some((old_order, rel, text)) = found {
+        if let Some((old_order, rel, text, root, old_taken)) = found {
+            let folder = split_rel(&rel).1;
+            touched.add(root, folder, old_taken);
+            touched.add(root, folder, taken_at);
             unindex_words(&tx, old_order)?;
             tx.prepare_cached("UPDATE files SET order_id = -order_id WHERE key = ?")?.execute([key])?;
             let order_id = next_order_id(&tx, taken_at)?;
@@ -459,6 +487,7 @@ impl Library {
             .execute(params![order_id, taken_at, source_code(source), key])?;
             index_words(&tx, order_id, &rel, &text)?;
         }
+        touched.refresh(&tx)?;
         tx.commit()
     }
 
@@ -561,6 +590,15 @@ impl Library {
             ))?
             .query_map(params![kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?
             .collect()
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.db
+    }
+
+    /// How many closed rows the library has.
+    pub fn row_count(&self) -> Result<usize> {
+        self.db.query_row("SELECT count(*) FROM rows", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
     }
 
     pub fn count(&self) -> Result<u64> {
