@@ -12,6 +12,7 @@ A desktop app that makes a very large folder (2 TB or more) of photos, videos an
 - Give it a photo. It finds the same person, or similar pictures. [User]
 - Search for text seen inside a photo. [User]
 - Give it a photo. It finds other photos of the same place. [User]
+- Find duplicate files, tell the original from the copy, and clean up. Typical case: photos copied to the desktop for a video, then forgotten there. [User]
 - Open a person and see every file that includes their face, alone or with others. [User]
 - Never scroll through everything: files stay hidden inside events, with a few previews that show what is inside. [User]
 - A folder of 1 TB must become searchable quickly. [User]
@@ -163,18 +164,35 @@ The app does not work out the type of event from the pictures alone (for example
 Photos: JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, and the preview inside RAW files. Videos: common formats through FFmpeg. Everything else is listed and searchable by name and date.
 
 ### 5.8 Organising real files
-Albums, people and events are virtual and do not touch originals. Moving files into date or event folders is a separate action: the app shows a full preview, the user approves, and every move is logged for undo. Name clashes never overwrite. Moves between drives copy, verify, then remove the original. The app has no delete feature in the first version. [Call]
+Albums, people and events are virtual and do not touch originals. Moving files into date or event folders is a separate action: the app shows a full preview, the user approves, and every move is logged for undo. Name clashes never overwrite. Moves between drives copy, verify, then remove the original. The only files the app ever removes are confirmed copies (5.10). [Call]
 
 ### 5.9 Extra search features [Call, at the user's request to add what helps]
 1. **Combine searches:** person + place + date + text + type, for example "Sara, 2019, certificate".
 2. **People together:** files showing both Sara and Omar.
 3. **Search by photo, one menu:** same person, same place, similar picture, same event.
 4. **Jump to the moment:** a video result opens at the time the person or text appears.
-5. **Copies finder:** lists copies and the space they use. It only shows them; the app does not delete.
+5. **Copies:** see 5.10.
 6. **Saved searches** that update as new files are scanned.
 7. **Favourites and tags.**
 8. **On this day:** events from the same date in earlier years.
 9. **Search by description** ("beach at sunset"), optional and off by default. SigLIP 2 (Apache 2.0) needs about 95 MB for pictures and 283 MB for text, too much for the memory limit on weak PCs. Its Arabic must be tested before it is offered in Arabic.
+
+### 5.10 Copies [User; details are our call]
+**Finding them**
+- Exact copies: compare sizes first, then a hash of small parts, then a full hash. Only files of equal size are opened, so most of the 2 TB is never read. Names do not matter.
+- Near copies (resized, edited, or sent through a chat app) are listed separately. They are never selected for removal, because they are different files.
+
+**Original or copy?** The user marks archive folders once. Files there are protected and count as originals. Otherwise the app suggests, in this order: the file in a dated or event folder rather than Desktop or Downloads; the name without "copy" or "(1)"; the oldest file date. Each suggestion shows its reason and can be swapped. With no clear reason, nothing is preselected.
+
+**By folder.** For a forgotten folder the app says, for example: "Desktop / Training video: 140 of 142 files are already in the archive. 2 exist only here." The 2 can be moved into the archive, then the 140 removed.
+
+**Cleaning up safely**
+- A file is removable only if an identical file exists elsewhere on a drive connected now. Both are compared byte by byte just before removal.
+- The last remaining file can never be removed, even if every copy is selected. Two paths to the same physical file, such as links, do not count as two copies.
+- Removal means the system's Trash or Recycle Bin. If the drive has none, files go to a "Removed copies" folder on that drive. The app never deletes permanently.
+- The user sees the list and the space to be freed, and approves. Everything is logged with Undo.
+
+**Preventing new ones: Projects.** Select photos and choose "Use in a project". The app makes the copies in one folder and remembers them. "Finish project" keeps what is new, such as the finished video, and offers to remove the untouched copies.
 
 ## 6. Speed targets [Test]
 
@@ -222,11 +240,12 @@ Each step ends with something that can be used and tested.
 
 1. **Speed test:** scrolling mixed-size grid, large opening photo, 500,000 fake records, 1 million fake faces, Arabic file names, and the AI engine on the limited test machine (section 6). Continue only if targets look reachable.
 2. **Scan and browse:** scanner, previews, grid, name and type search.
-3. **Faces:** search by photo, people, then videos. Early because it is the first feature the user asked for and the riskiest for accuracy. [Call]
-4. **Dates, events and text** inside photos and documents. Together because text such as a certificate helps name an event.
-5. **Same place, similar pictures and extra search features.**
-6. **Organise real files:** preview, move, undo.
-7. **Installers:** Windows, macOS and Linux, with a final test on each. They are not signed at first, so Windows and Mac may show a warning on first opening. Each PC keeps its own index; nothing is shared between team members. [Call]
+3. **Copies:** find, review, clean up, projects. Early because it needs only the scanner and solves a problem the user has today. [Call]
+4. **Faces:** search by photo, people, then videos. Early because it is the first feature the user asked for and the riskiest for accuracy. [Call]
+5. **Dates, events and text** inside photos and documents. Together because text such as a certificate helps name an event.
+6. **Same place, similar pictures and extra search features.**
+7. **Organise real files:** preview, move, undo.
+8. **Installers:** Windows, macOS and Linux, with a final test on each. They are not signed at first, so Windows and Mac may show a warning on first opening. Each PC keeps its own index; nothing is shared between team members. [Call]
 
 ## 10. Testing
 

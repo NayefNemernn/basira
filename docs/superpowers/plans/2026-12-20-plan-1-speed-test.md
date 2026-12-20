@@ -12,17 +12,18 @@
 
 ## All the plans
 
-Plans 2 to 7 are written one at a time, each after the one before it works, because the speed test can change the toolkit, AI engine or limits.
+Plans 2 to 8 are written one at a time, each after the one before it works, because the speed test can change the toolkit, AI engine or limits.
 
 | Plan | Result the user can try | Spec sections |
 |---|---|---|
 | **1. Speed test (this one)** | A report: which targets pass or fail | 6, 8, 9.1 |
 | 2. Scan and browse | Add folders, scan, browse, search names | 5.1, 5.2, 5.7 |
-| 3. Faces | Search by photo, People page, videos | 5.4 |
-| 4. Dates, events, text | Closed event rows, text inside photos | 5.3, 5.6 |
-| 5. Place and extra search | Same place, similar, combined search | 5.5, 5.9 |
-| 6. Organise real files | Preview, move, undo | 5.8 |
-| 7. Installers | Windows, macOS, Linux | 7, 8 |
+| 3. Copies | Find duplicates, clean up safely, projects | 5.8 (undo log), 5.10 |
+| 4. Faces | Search by photo, People page, videos | 5.4 |
+| 5. Dates, events, text | Closed event rows, text inside photos | 5.3, 5.6 |
+| 6. Place and extra search | Same place, similar, combined search | 5.5, 5.9 |
+| 7. Organise real files | Preview, move, undo | 5.8 |
+| 8. Installers | Windows, macOS, Linux | 7, 8 |
 
 ## Global Constraints
 
@@ -175,7 +176,7 @@ impl Engine {
 ```
 `Engine` also has `pub fn time_model(&mut self, file: &Path, shape: &[usize]) -> Result<Duration, EngineError>`, which runs any other model once on blank input. It is used to time text reading (PP-OCRv5 detector, Arabic and English readers) and the DINOv2 small fingerprint.
 
-Turning detector output into face boxes belongs to Plan 3.
+Turning detector output into face boxes belongs to Plan 4.
 
 - [ ] **Step 1: Write `tools/fetch.sh`.** It downloads `face_detection_yunet_2026may.onnx` (224 KB) and `face_recognition_sface_2021dec.onnx` (36.9 MB) from the official `opencv/opencv_zoo` repository, the PP-OCRv5 mobile detector, Arabic reader and English reader (ONNX files listed by RapidOCR), DINOv2 small as ONNX, and the official ONNX Runtime CPU release matching the pinned `ort`, for the chosen system, into `vendor/`. Pin the repository commit. Record SHA-256 values on the first run; every later run stops if one differs.
 - [ ] **Step 2: Write the failing tests:**
