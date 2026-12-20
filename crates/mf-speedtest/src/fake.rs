@@ -73,15 +73,27 @@ pub fn files(n: usize) -> impl Iterator<Item = FileRecord> {
     })
 }
 
-pub fn face(r: &mut Rng) -> [f32; DIM] {
+/// Faces per made-up person, about as many as one person has in a large collection.
+const PER_PERSON: usize = 50;
+
+fn person(p: usize) -> [f32; DIM] {
+    let mut r = Rng::new(1_000_000 + p as u64);
     std::array::from_fn(|_| r.signed())
 }
 
+/// A new photo of one of the people in `faces(n)`: their face plus noise, like a real face.
+pub fn face_of_someone(n: usize, r: &mut Rng) -> [f32; DIM] {
+    let centre = person(r.below((n / PER_PERSON).max(1) as u64) as usize);
+    centre.map(|c| c + 0.6 * r.signed())
+}
+
+/// `n` faces of `n / 50` made-up people.
 pub fn faces(n: usize) -> FaceIndex {
     let mut r = Rng::new(2);
     let mut index = FaceIndex::with_capacity(n);
-    for _ in 0..n {
-        index.push(&face(&mut r));
+    for i in 0..n {
+        let centre = person(i / PER_PERSON);
+        index.push(&centre.map(|c| c + 0.6 * r.signed()));
     }
     index
 }

@@ -1,7 +1,7 @@
 //! Opens the approved screen, scrolls it by itself, and records every pause.
 
 use crate::checks::PREVIEWS;
-use crate::{fake, measure, ms, report::Report, Outcome, FACES};
+use crate::{fake, measure, ms, report::Report, Outcome};
 use mf_core::grid::Grid;
 use slint::{ComponentHandle, Image, LogicalSize, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
@@ -220,17 +220,15 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
             EventResult::Propagate
         });
     }
-    // Made before the window opens, and not counted in opening time: the real app reads them
-    // from disk, which takes little processor time.
-    let making = Instant::now();
-    let faces = fake::faces(FACES);
-    let making_faces = making.elapsed();
 
     // Everything the real app keeps in memory, loaded behind the open window.
     let (peak, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
     let background = {
         let (peak, stop) = (peak.clone(), stop.clone());
+        let file = data.join("faces.bin");
         std::thread::spawn(move || {
+            // Read from disk behind the open window, as the app will.
+            let faces = mf_core::faces::FaceIndex::load(&file).expect("faces.bin from prepare");
             let codes: Vec<u8> = (0..24_000_000u32).map(|i| i as u8).collect();
             let me = sysinfo::get_current_pid().expect("own process id");
             let mut system = sysinfo::System::new().expect("this computer's details");
@@ -275,7 +273,7 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
             if now - smooth_since < Duration::from_millis(200) && start.elapsed() < Duration::from_secs(20) {
                 return;
             }
-            log.ready = Some(smooth_since - start - making_faces);
+            log.ready = Some(smooth_since - start);
         }
         let began = *first.get_or_insert(now);
         let t = (now - began).as_secs_f64();

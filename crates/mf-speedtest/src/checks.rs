@@ -4,6 +4,7 @@ use crate::{fake, measure, ms, report::Report, threads, Outcome, FACES, FILES};
 use image::imageops::{resize, FilterType};
 use image::RgbImage;
 use mf_core::engine::Engine;
+use mf_core::faces::FaceIndex;
 use mf_core::library::Library;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -20,6 +21,12 @@ pub fn prepare(data: &Path) -> Outcome {
     println!("  {FILES} files added in {:.1} s", start.elapsed().as_secs_f64());
     fake::previews(data, PREVIEWS, 1)?;
     fake::save_jpeg(&data.join("photo.jpg"), 4000, 3000, &mut fake::Rng::new(4))?;
+    // The app sorts faces into groups in the background after a scan and keeps them on disk.
+    let start = Instant::now();
+    let mut faces = fake::faces(FACES);
+    faces.organise(1024, std::thread::available_parallelism().map_or(1, |n| n.get()));
+    faces.save(&data.join("faces.bin"))?;
+    println!("  {FACES} faces sorted into groups in {:.1} s", start.elapsed().as_secs_f64());
     std::fs::write(data.join("ready"), "")?;
     Ok(())
 }
@@ -59,12 +66,15 @@ pub fn search(data: &Path, report: &mut Report) -> Outcome {
         found += lib.between(from, from + 2_600_000, 100)?.len();
         Ok(())
     })?);
-    let faces = fake::faces(FACES);
+    let start = Instant::now();
+    let faces = FaceIndex::load(&data.join("faces.bin"))?;
+    let loading = start.elapsed();
     add("Search 1 million faces, slowest of 200", slowest(200, |_| {
         // No lower limit, so every search does the full work and returns 100.
-        found += faces.search(&fake::face(&mut r), 100, threads(), -1.0).len();
+        found += faces.search(&fake::face_of_someone(FACES, &mut r), 100, threads(), -1.0).len();
         Ok(())
     })?);
+    report.add(measure("Loading 1 million faces from disk", ms(loading), "ms", None));
     if found < 30_000 {
         return Err(format!("The searches found too little ({found}), so the timing means nothing").into());
     }
@@ -86,7 +96,7 @@ pub fn ai(home: &Path, data: &Path, report: &mut Report) -> Outcome {
     let models = home.join("vendor/models");
     // Full path, because Windows searches elsewhere for a bare library name.
     let runtime = std::path::absolute(home.join("vendor/runtime").join(system).join(library))?;
-    let faces = fake::faces(FACES);
+    let faces = FaceIndex::load(&data.join("faces.bin"))?;
     let start = Instant::now();
     let mut engine = Engine::load(&runtime, &models, threads())?;
     report.add(measure("Loading the face AI", ms(start.elapsed()), "ms", None));
