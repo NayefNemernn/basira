@@ -1,6 +1,7 @@
 //! Search index, face search and photo grid for the offline media finder.
 
 pub mod background;
+pub mod dates;
 pub mod engine;
 pub mod faces;
 pub mod grid;
