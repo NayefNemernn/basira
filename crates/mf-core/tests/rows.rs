@@ -119,3 +119,13 @@ fn rows_are_fast() {
     library_rows(&l, 3000, 20).unwrap();
     assert!(t.elapsed().as_secs_f64() * 1000.0 < 50.0, "far down the list");
 }
+#[test]
+fn timeline_months() {
+    let (mut l, _d) = lib();
+    l.upsert(&[entry("A/a.jpg", JUNE_1_2019), entry("B/b.jpg", JUNE_1_2019 + DAY), entry("A/c.jpg", JULY_1_2019), entry("A/d.mp4", JULY_1_2019 + 1)]).unwrap();
+    let june = 2019 * 12 + 5;
+    assert_eq!(mf_core::rows::month_counts(&l).unwrap(), [(june, 2), (june + 1, 2)]);
+    assert_eq!(mf_core::rows::rows_before_month(&l, june + 1).unwrap(), 0);
+    assert_eq!(mf_core::rows::rows_before_month(&l, june).unwrap(), 1);
+    assert_eq!(mf_core::rows::rows_before_month(&l, june - 5).unwrap(), 3);
+}

@@ -1,0 +1,84 @@
+import { Theme, Outlined } from "theme.slint";
+import { Words } from "text.slint";
+
+export struct RowItem {
+    index: int, y: length, title: string, sub: string, clue: string, more: string,
+    p0: image, p1: image, p2: image, p3: image, p4: image, shown: int,
+}
+
+// Heights shared with library_view.rs.
+export global Sizes {
+    out property <length> cover: 446px;
+    out property <length> rows-top: 470px;
+    out property <length> row: 153px;
+    out property <length> end: 150px;
+    out property <length> strip-tile-h: 112px;
+}
+
+export component LibraryPage inherits Rectangle {
+    in property <length> cover-y;
+    in property <bool> has-cover;
+    in property <image> cover;
+    in property <string> cover-title;
+    in property <string> cover-sub;
+    in property <string> cover-counts;
+    in property <[RowItem]> rows;
+    in property <length> end-y;
+    callback scrolled(length);
+    callback open-row(int);
+
+    clip: true;
+    private property <length> strip-x: root.width < 820px ? 16px : 332px;
+    private property <length> cell: (root.width - strip-x) / 6;
+
+    TouchArea {
+        scroll-event(e) => {
+            root.scrolled(-e.delta-y);
+            accept
+        }
+    }
+
+    if root.has-cover && root.cover-y > -Sizes.cover: Rectangle {
+        y: root.cover-y; height: Sizes.cover; clip: true;
+        Rectangle { background: #0d0d0d; }
+        Image { source: root.cover; width: 100%; height: 100%; image-fit: ImageFit.cover; }
+        Rectangle { background: @linear-gradient(0deg, #000000 0%, #00000077 30%, #00000000 62%); }
+        VerticalLayout {
+            x: Theme.edge; y: Sizes.cover - 230px; width: parent.width - 2 * Theme.edge; height: 200px;
+            alignment: end;
+            spacing: 8px;
+            Text { text: root.cover-title; color: Theme.text; font-size: 48px; font-weight: 500; overflow: elide; }
+            Text { text: root.cover-sub; color: #e2e2e2; font-size: 18px; }
+            Text { text: root.cover-counts; color: Theme.soft; font-size: 15px; }
+            HorizontalLayout { alignment: start; padding-top: 10px; Outlined { text: Words.open; clicked => { root.open-row(0); } } }
+        }
+    }
+
+    for row in root.rows: Rectangle {
+        y: row.y; height: Sizes.row;
+        Rectangle { y: 0px; height: 1px; background: Theme.line; }
+        if root.width >= 820px: Text { x: Theme.edge; y: 34px; width: 270px; text: row.title; color: #eeeeee; font-size: 21px; font-weight: 500; overflow: elide; }
+        if root.width >= 820px: Text { x: Theme.edge; y: 68px; width: 270px; text: row.sub; color: Theme.soft; font-size: 14px; overflow: elide; }
+        if root.width >= 820px: Text { x: Theme.edge; y: 92px; width: 270px; text: row.clue; color: Theme.dim; font-size: 13px; overflow: elide; }
+        for picture[i] in [row.p0, row.p1, row.p2, row.p3, row.p4]: Rectangle {
+            x: root.strip-x + i * root.cell; y: 20px; width: root.cell - 3px; height: Sizes.strip-tile-h;
+            background: i < row.shown ? #161616 : #0a0a0a; clip: true;
+            Image { source: picture; width: 100%; height: 100%; image-fit: ImageFit.cover; }
+        }
+        more := Rectangle {
+            x: root.strip-x + 5 * root.cell; y: 20px; width: root.cell - 3px; height: Sizes.strip-tile-h;
+            background: open.has-hover ? #1c1c1c : #0d0d0d;
+            Text { text: row.more; color: #cfcfcf; font-size: 17px; font-weight: 500; }
+        }
+        open := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open-row(row.index); } }
+    }
+
+    // The end of the library: the two emblems, dim.
+    if root.end-y < root.height: HorizontalLayout {
+        y: root.end-y + 40px; height: 58px;
+        alignment: center;
+        spacing: 30px;
+        Image { source: @image-url("../../../assets/brand/branch.png"); height: 58px; width: 58px * 220 / 252; opacity: 0.3; }
+        Image { source: @image-url("../../../assets/brand/unit.png"); height: 58px; width: 58px * 220 / 223; opacity: 0.3; }
+    }
+}

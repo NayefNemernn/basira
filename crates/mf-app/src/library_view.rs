@@ -1,0 +1,580 @@
+//! Fills the library, group and photo pages from the library, drawing only what is visible.
+
+use crate::{App, Fact, RowItem, TileItem, YearMark};
+use mf_app::preview_cache::PreviewCache;
+use mf_core::dates::civil;
+use mf_core::grid::Grid;
+use mf_core::library::{DateSource, FileRow, Kind, Library, State};
+use mf_core::rows::{library_rows, month_counts, month_name, month_of, row_files, rows_before_month, ClosedRow};
+use mf_core::worker::{Progress, Step};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+// The same sizes as Sizes in library.slint.
+const COVER: f64 = 446.0;
+const ROWS_TOP: f64 = 470.0;
+const ROW: f64 = 153.0;
+const END: f64 = 150.0;
+const TILE_H: f32 = 112.0;
+const EDGE: f32 = 36.0;
+const GROUP_TOP: f32 = 136.0;
+/// Rows and files are read from the library in pages of this many.
+const PAGE: usize = 50;
+const FILE_PAGE: usize = 200;
+
+const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+    "November", "December",
+];
+
+/// "14 June 2019", "12–14 June 2019" or "30 May – 2 June 2019".
+pub fn date_span(first: i64, last: i64) -> String {
+    let (y1, m1, d1) = civil(first);
+    let (y2, m2, d2) = civil(last);
+    let month = |m: i64| MONTHS[(m - 1).clamp(0, 11) as usize];
+    if (y1, m1, d1) == (y2, m2, d2) {
+        format!("{d1} {} {y1}", month(m1))
+    } else if (y1, m1) == (y2, m2) {
+        format!("{d1}–{d2} {} {y1}", month(m1))
+    } else if y1 == y2 {
+        format!("{d1} {} – {d2} {} {y1}", month(m1), month(m2))
+    } else {
+        format!("{d1} {} {y1} – {d2} {} {y2}", month(m1), month(m2))
+    }
+}
+
+/// "14 June 2019, 10:32"
+pub fn date_time(t: i64) -> String {
+    let (y, m, d) = civil(t);
+    let secs = t.rem_euclid(86_400);
+    format!("{d} {} {y}, {:02}:{:02}", MONTHS[(m - 1).clamp(0, 11) as usize], secs / 3600, secs / 60 % 60)
+}
+
+/// "820 KB", "2.4 MB", "1.2 GB"
+pub fn size_text(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b < 1e6 {
+        format!("{:.0} KB", (b / 1e3).max(1.0))
+    } else if b < 1e9 {
+        format!("{:.1} MB", b / 1e6)
+    } else {
+        format!("{:.1} GB", b / 1e9)
+    }
+}
+
+/// "120,400"
+pub fn count_text(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn plural(n: u64, one: &str, many: &str) -> String {
+    format!("{} {}", count_text(n), if n == 1 { one } else { many })
+}
+
+fn total(row: &ClosedRow) -> u64 {
+    row.photos + row.videos + row.documents + row.others
+}
+
+fn counts(row: &ClosedRow) -> String {
+    let mut parts = Vec::new();
+    for (n, one, many) in [
+        (row.photos, "photo", "photos"),
+        (row.videos, "video", "videos"),
+        (row.documents, "document", "documents"),
+        (row.others, "other file", "other files"),
+    ] {
+        if n > 0 {
+            parts.push(plural(n, one, many));
+        }
+    }
+    parts.push(size_text(row.size));
+    parts.join(" · ")
+}
+
+fn date_source(s: DateSource) -> &'static str {
+    match s {
+        DateSource::Inside => "from the photo",
+        DateSource::Name => "from the file name",
+        DateSource::File => "file date, uncertain",
+    }
+}
+
+fn file_kind(f: &FileRow) -> String {
+    match f.name.rsplit_once('.') {
+        Some((_, ext)) if !ext.is_empty() && ext.len() <= 5 => ext.to_uppercase(),
+        _ => match f.kind {
+            Kind::Photo => "Photo".into(),
+            Kind::Video => "Video".into(),
+            Kind::Document => "Document".into(),
+            Kind::Other => "File".into(),
+        },
+    }
+}
+
+fn note(f: &FileRow) -> &'static str {
+    match f.state {
+        State::Offline => "Drive not connected",
+        State::Failed => "Could not be read",
+        State::CloudOnly => "Only in the cloud",
+        State::Ok => "",
+    }
+}
+
+/// Changes only the entries that differ, and the length when needed.
+fn update<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
+    while model.row_count() > new.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for (i, item) in new.into_iter().enumerate() {
+        match model.row_data(i) {
+            Some(old) if old == item => {}
+            Some(_) => model.set_row_data(i, item),
+            None => model.push(item),
+        }
+    }
+}
+
+struct Group {
+    row: ClosedRow,
+    count: usize,
+    files: HashMap<usize, Vec<FileRow>>,
+    scroll: f64,
+}
+
+pub struct View {
+    lib: Library,
+    cache: PreviewCache,
+    rows: HashMap<usize, Vec<ClosedRow>>,
+    row_count: usize,
+    scroll: f64,
+    group: Option<Group>,
+    photo: Option<usize>,
+    months: Vec<(i64, u64)>,
+    drawn: Option<(SharedString, i64, i64, u32, u32, u64)>,
+    version: u64,
+    last_changed: u64,
+    row_model: Rc<VecModel<RowItem>>,
+    tile_model: Rc<VecModel<TileItem>>,
+    month_model: Rc<VecModel<f32>>,
+    year_model: Rc<VecModel<YearMark>>,
+    system: Option<sysinfo::System>,
+}
+
+impl View {
+    pub fn new(ui: &App, lib: Library, cache: PreviewCache) -> View {
+        let row_model = Rc::new(VecModel::default());
+        let tile_model = Rc::new(VecModel::default());
+        let month_model = Rc::new(VecModel::default());
+        let year_model = Rc::new(VecModel::default());
+        ui.set_rows(ModelRc::from(row_model.clone()));
+        ui.set_tiles(ModelRc::from(tile_model.clone()));
+        ui.set_months(ModelRc::from(month_model.clone()));
+        ui.set_years(ModelRc::from(year_model.clone()));
+        let mut view = View {
+            lib,
+            cache,
+            rows: HashMap::new(),
+            row_count: 0,
+            scroll: 0.0,
+            group: None,
+            photo: None,
+            months: Vec::new(),
+            drawn: None,
+            version: 0,
+            last_changed: u64::MAX,
+            row_model,
+            tile_model,
+            month_model,
+            year_model,
+            system: sysinfo::System::new().ok(),
+        };
+        view.reload(ui);
+        view
+    }
+
+    /// Reads the row count and timeline again after the scan saved new results.
+    fn reload(&mut self, ui: &App) {
+        self.rows.clear();
+        self.row_count = self.lib.row_count().unwrap_or(0);
+        if let Some(g) = &mut self.group {
+            g.files.clear();
+        }
+        self.months = month_counts(&self.lib).unwrap_or_default();
+        self.cache.retry_missing();
+        self.version += 1;
+        // The timeline: one bar per month from the first to the last, with a line at each year.
+        let (Some(first), Some(last)) = (self.months.first(), self.months.last()) else {
+            update(&self.month_model, Vec::new());
+            update(&self.year_model, Vec::new());
+            return;
+        };
+        let (first, last) = (first.0, last.0);
+        let span = (last - first + 1).clamp(1, 1200);
+        let most = self.months.iter().map(|m| m.1).max().unwrap_or(1).max(1) as f32;
+        let mut bars = vec![0.0f32; span as usize];
+        for (m, n) in &self.months {
+            if let Some(bar) = bars.get_mut((m - first) as usize) {
+                // Square root, so quiet months still show.
+                *bar = ((*n as f32) / most).sqrt().max(0.04);
+            }
+        }
+        let years: Vec<YearMark> = (first..first + span)
+            .filter(|m| m.rem_euclid(12) == 0 || *m == first)
+            .filter(|_| span > 1)
+            .map(|m| YearMark { x: (m - first) as f32 / span as f32, label: m.div_euclid(12).to_string().into() })
+            .collect();
+        update(&self.month_model, bars);
+        update(&self.year_model, years);
+        let _ = ui;
+    }
+
+    fn row(&mut self, i: usize) -> Option<ClosedRow> {
+        let page = i / PAGE;
+        if !self.rows.contains_key(&page) {
+            let rows = library_rows(&self.lib, page * PAGE, PAGE).unwrap_or_default();
+            self.rows.insert(page, rows);
+        }
+        self.rows.get(&page)?.get(i % PAGE).cloned()
+    }
+
+    fn file(&mut self, i: usize) -> Option<FileRow> {
+        let g = self.group.as_mut()?;
+        let page = i / FILE_PAGE;
+        if !g.files.contains_key(&page) {
+            let files = row_files(&self.lib, &g.row, page * FILE_PAGE, FILE_PAGE).unwrap_or_default();
+            g.files.insert(page, files);
+        }
+        g.files.get(&page)?.get(i % FILE_PAGE).cloned()
+    }
+
+    fn library_height(&self) -> f64 {
+        ROWS_TOP + self.row_count as f64 * ROW + END
+    }
+
+    pub fn scrolled(&mut self, ui: &App, by: f32) {
+        let view_h = ui.get_page_height() as f64;
+        match ui.get_page().as_str() {
+            "library" => {
+                let most = (self.library_height() - view_h).max(0.0);
+                self.scroll = (self.scroll + by as f64).clamp(0.0, most);
+            }
+            "group" => {
+                let width = ui.get_page_width() - 2.0 * EDGE;
+                if let Some(g) = &mut self.group {
+                    let most = (Grid::new(g.count, width).height() - (view_h - GROUP_TOP as f64)).max(0.0);
+                    g.scroll = (g.scroll + by as f64).clamp(0.0, most);
+                }
+            }
+            _ => {}
+        }
+        self.draw(ui);
+    }
+
+    pub fn open_row(&mut self, ui: &App, i: usize) {
+        let Some(row) = self.row(i) else { return };
+        ui.set_group_title(row.title.clone().into());
+        ui.set_group_sub(format!("{} · {}", date_span(row.first, row.last), counts(&row)).into());
+        self.group = Some(Group { count: total(&row) as usize, row, files: HashMap::new(), scroll: 0.0 });
+        ui.set_page("group".into());
+        self.draw(ui);
+    }
+
+    pub fn open_tile(&mut self, ui: &App, i: usize) {
+        let Some(file) = self.file(i) else { return };
+        if file.kind == Kind::Photo && file.state != State::Offline {
+            self.photo = Some(i);
+            ui.set_page("photo".into());
+            self.draw(ui);
+        } else if file.state == State::Ok {
+            // Other files open in their usual program, without holding up the window.
+            if let Ok(path) = self.lib.full_path(&file) {
+                std::thread::spawn(move || {
+                    let _ = open::that_detached(path);
+                });
+            }
+        }
+    }
+
+    pub fn back(&mut self, ui: &App) {
+        match ui.get_page().as_str() {
+            "photo" => ui.set_page("group".into()),
+            _ => {
+                self.group = None;
+                ui.set_page("library".into());
+            }
+        }
+        self.photo = None;
+        self.draw(ui);
+    }
+
+    /// The next or previous photo of the group.
+    pub fn step(&mut self, ui: &App, by: i32) {
+        let (Some(at), Some(count)) = (self.photo, self.group.as_ref().map(|g| g.count)) else { return };
+        let mut i = at as i64;
+        loop {
+            i += by.signum() as i64;
+            if i < 0 || i >= count as i64 {
+                return;
+            }
+            if self.file(i as usize).is_some_and(|f| f.kind == Kind::Photo) {
+                self.photo = Some(i as usize);
+                self.draw(ui);
+                return;
+            }
+        }
+    }
+
+    /// Jumps to the month at this share of the timeline.
+    pub fn jump(&mut self, ui: &App, share: f32) {
+        let (Some(first), Some(last)) = (self.months.first(), self.months.last()) else { return };
+        let span = (last.0 - first.0 + 1).clamp(1, 1200);
+        let month = first.0 + ((share.clamp(0.0, 0.999) * span as f32) as i64);
+        let before = rows_before_month(&self.lib, month).unwrap_or(0);
+        self.group = None;
+        self.photo = None;
+        ui.set_page("library".into());
+        let view_h = ui.get_page_height() as f64;
+        let most = (self.library_height() - view_h).max(0.0);
+        self.scroll = (ROWS_TOP + before as f64 * ROW).min(most);
+        self.draw(ui);
+    }
+
+    /// Takes in previews that arrived and draws again if anything changed. Called often.
+    pub fn tick(&mut self, ui: &App) {
+        let arrived = self.cache.collect();
+        let page = ui.get_page();
+        let scroll = match page.as_str() {
+            "group" => self.group.as_ref().map_or(0.0, |g| g.scroll),
+            "photo" => self.photo.unwrap_or(0) as f64,
+            _ => self.scroll,
+        };
+        let now = (page, scroll as i64, 0, ui.get_page_width() as u32, ui.get_page_height() as u32, self.version);
+        if arrived || self.drawn.as_ref() != Some(&now) {
+            self.draw(ui);
+        }
+    }
+
+    /// The scan's progress, once a second.
+    pub fn progress(&mut self, ui: &App, p: &Progress) {
+        if p.changed != self.last_changed {
+            self.last_changed = p.changed;
+            self.reload(ui);
+        }
+        ui.set_has_folders(!p.roots.is_empty());
+        ui.set_paused(p.paused);
+        ui.set_scanning(p.step != Step::Idle);
+        ui.set_scan_line(scan_line(p).into());
+        if ui.get_panel() == "scan" {
+            let memory = self.memory();
+            let details: Vec<Fact> = details(p, memory).into_iter().map(|(l, v)| Fact { label: l.into(), value: v.into() }).collect();
+            ui.set_details(ModelRc::new(VecModel::from(details)));
+        }
+    }
+
+    fn memory(&mut self) -> Option<u64> {
+        let me = sysinfo::get_current_pid().ok()?;
+        let system = self.system.as_mut()?;
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[me]), false);
+        system.process(me).map(|p| p.memory())
+    }
+
+    pub fn draw(&mut self, ui: &App) {
+        let page = ui.get_page();
+        let (w, h) = (ui.get_page_width(), ui.get_page_height());
+        let scale = ui.window().scale_factor();
+        let px = |v: f32| (v * scale).round().max(1.0) as u32;
+        match page.as_str() {
+            "library" => self.draw_library(ui, w, h, &px),
+            "group" => self.draw_group(w, h, &px),
+            "photo" => self.draw_photo(ui, &px),
+            _ => {}
+        }
+        let scroll = match page.as_str() {
+            "group" => self.group.as_ref().map_or(0.0, |g| g.scroll),
+            "photo" => self.photo.unwrap_or(0) as f64,
+            _ => self.scroll,
+        };
+        self.drawn = Some((page, scroll as i64, 0, w as u32, h as u32, self.version));
+    }
+
+    fn draw_library(&mut self, ui: &App, w: f32, h: f32, px: &dyn Fn(f32) -> u32) {
+        let most = (self.library_height() - h as f64).max(0.0);
+        self.scroll = self.scroll.clamp(0.0, most);
+        let scroll = self.scroll;
+        ui.set_cover_y(-scroll.min(10_000.0) as f32);
+        match self.row(0) {
+            Some(first) => {
+                ui.set_has_cover(true);
+                if scroll < COVER {
+                    if let Some(img) = first.cover_key.and_then(|k| self.cache.get_cover(k, px(w), px(COVER as f32))) {
+                        ui.set_cover(img);
+                    }
+                }
+                ui.set_cover_title(first.title.clone().into());
+                ui.set_cover_sub(date_span(first.first, first.last).into());
+                ui.set_cover_counts(counts(&first).into());
+            }
+            None => ui.set_has_cover(false),
+        }
+        let strip_x = if w < 820.0 { 16.0 } else { 332.0 };
+        let tile_w = (w - strip_x) / 6.0 - 3.0;
+        let first = (((scroll - ROWS_TOP) / ROW).floor().max(0.0) as usize).min(self.row_count);
+        let last = (((scroll + h as f64 - ROWS_TOP) / ROW).ceil().max(0.0) as usize).min(self.row_count);
+        let mut items = Vec::new();
+        for i in first..last {
+            let Some(row) = self.row(i) else { continue };
+            let mut pictures: Vec<Image> = row
+                .preview_keys
+                .iter()
+                .map(|k| self.cache.get(*k, px(tile_w), px(TILE_H)).unwrap_or_default())
+                .collect();
+            pictures.resize(5, Image::default());
+            let shown = row.preview_keys.len() as u64;
+            let more = total(&row).saturating_sub(shown);
+            let mut clue = if row.folder.is_empty() { "Top folder".to_string() } else { row.folder.clone() };
+            if row.uncertain_dates {
+                clue.push_str(" · some dates uncertain");
+            }
+            items.push(RowItem {
+                index: i as i32,
+                y: (ROWS_TOP + i as f64 * ROW - scroll) as f32,
+                title: row.title.clone().into(),
+                sub: format!("{} · {}", date_span(row.first, row.last), plural(total(&row), "file", "files")).into(),
+                clue: clue.into(),
+                more: if more > 0 { format!("+{}", count_text(more)).into() } else { "Open".into() },
+                p0: pictures[0].clone(),
+                p1: pictures[1].clone(),
+                p2: pictures[2].clone(),
+                p3: pictures[3].clone(),
+                p4: pictures[4].clone(),
+                shown: shown as i32,
+            });
+        }
+        update(&self.row_model, items);
+        ui.set_end_y((ROWS_TOP + self.row_count as f64 * ROW - scroll) as f32);
+
+        // Where the top of the screen is, on the timeline and in words.
+        let top = (((scroll - ROWS_TOP) / ROW).max(0.0) as usize).min(self.row_count.saturating_sub(1));
+        if let (Some(row), Some(firstm), Some(lastm)) = (self.row(top), self.months.first(), self.months.last()) {
+            let span = (lastm.0 - firstm.0 + 1).max(1);
+            let month = month_of(row.first);
+            ui.set_cursor(((month - firstm.0) as f32 + 0.5) / span as f32);
+            let files = self.months.iter().find(|m| m.0 == month).map_or(0, |m| m.1);
+            ui.set_place(format!("{}, {}", month_name(month), plural(files, "file", "files")).into());
+        } else {
+            ui.set_place("".into());
+        }
+    }
+
+    fn draw_group(&mut self, w: f32, h: f32, px: &dyn Fn(f32) -> u32) {
+        let Some(g) = &self.group else { return };
+        let grid = Grid::new(g.count, w - 2.0 * EDGE);
+        let tiles = grid.visible(g.scroll, h - GROUP_TOP);
+        let mut items = Vec::new();
+        for t in tiles {
+            let Some(f) = self.file(t.index) else { continue };
+            let is_photo = f.kind == Kind::Photo;
+            let picture = if is_photo { self.cache.get(f.key, px(t.w), px(t.h)).unwrap_or_default() } else { Image::default() };
+            items.push(TileItem {
+                index: t.index as i32,
+                x: t.x,
+                y: t.y,
+                w: t.w,
+                h: t.h,
+                picture,
+                is_photo,
+                kind: file_kind(&f).into(),
+                name: f.name.clone().into(),
+                info: format!("{} · {} · {}", f.name, date_time(f.taken_at), size_text(f.size)).into(),
+                note: note(&f).into(),
+                dim: f.state == State::Offline,
+            });
+        }
+        update(&self.tile_model, items);
+    }
+
+    fn draw_photo(&mut self, ui: &App, px: &dyn Fn(f32) -> u32) {
+        let Some(f) = self.photo.and_then(|i| self.file(i)) else { return };
+        let aside = (ui.get_page_width() * 0.34).min(380.0);
+        let (w, h) = (ui.get_page_width() - aside - 48.0, ui.window().size().to_logical(ui.window().scale_factor()).height - 48.0);
+        if let Some(img) = self.cache.get_whole(f.key, px(w), px(h)) {
+            ui.set_photo(img);
+        } else if let Some(img) = self.cache.get(f.key, px(w), px(h)) {
+            ui.set_photo(img);
+        }
+        let root = self.lib.roots().unwrap_or_default().into_iter().find(|r| r.id == f.root);
+        let folder = self.lib.full_path(&f).ok().and_then(|p| p.parent().map(|p| p.display().to_string())).unwrap_or_default();
+        let drive = match &root {
+            Some(r) if r.online => format!("{} · connected", r.path.display()),
+            Some(r) => format!("{} · not connected", r.path.display()),
+            None => String::new(),
+        };
+        let mut facts = vec![
+            ("Folder", folder),
+            ("Date", date_time(f.taken_at)),
+            ("Date from", date_source(f.date_source).to_string()),
+            ("Size", size_text(f.size)),
+            ("Drive", drive),
+        ];
+        if !note(&f).is_empty() {
+            facts.push(("State", note(&f).to_string()));
+        }
+        ui.set_photo_name(f.name.clone().into());
+        let facts: Vec<Fact> = facts.into_iter().map(|(l, v)| Fact { label: l.into(), value: v.into() }).collect();
+        ui.set_photo_facts(ModelRc::new(VecModel::from(facts)));
+    }
+}
+
+/// The quiet line at the bottom of the library.
+pub fn scan_line(p: &Progress) -> String {
+    if let Some(e) = &p.error {
+        return e.clone();
+    }
+    let offline = p.roots.iter().filter(|r| !r.online).count();
+    let drives = match offline {
+        0 => String::new(),
+        1 => " · 1 drive not connected".into(),
+        n => format!(" · {n} drives not connected"),
+    };
+    let step = match p.step {
+        Step::Idle if p.total_photos == 0 => String::new(),
+        Step::Idle => format!("{} · all checked", plural(p.total_photos, "photo", "photos")),
+        Step::Listing => format!("Listing files: {} found", count_text(p.listed)),
+        Step::Dates => format!("Reading dates: {} done", count_text(p.dated)),
+        Step::Previews => format!(
+            "Checking photos {} of {}, {:.0} a second",
+            count_text(p.previewed + p.failed),
+            count_text(p.total_photos),
+            p.per_second
+        ),
+    };
+    let paused = if p.paused { " · Paused" } else { "" };
+    format!("{step}{drives}{paused}")
+}
+
+/// The scan details panel, as label and value.
+pub fn details(p: &Progress, memory: Option<u64>) -> Vec<(String, String)> {
+    let share = (p.checked_share(None) * 100.0).floor();
+    let mut out = vec![
+        ("Listing".to_string(), format!("{} files found", count_text(p.listed))),
+        ("Dates".to_string(), format!("{} read inside files", count_text(p.dated))),
+        ("Previews".to_string(), format!("{} of {} ({share}%)", count_text(p.previewed), count_text(p.total_photos))),
+        ("Speed".to_string(), format!("{:.0} photos a second", p.per_second)),
+        ("Could not be read".to_string(), count_text(p.failed)),
+        ("Memory used".to_string(), memory.map_or("unknown".into(), size_text)),
+    ];
+    for r in &p.roots {
+        let state = if r.online { "Connected" } else { "Not connected" };
+        out.push((r.path.display().to_string(), state.to_string()));
+    }
+    out
+}

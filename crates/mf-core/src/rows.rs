@@ -299,3 +299,31 @@ pub fn row_files(lib: &Library, row: &ClosedRow, offset: usize, count: usize) ->
         .query_map(params![row.root, row.folder, lo, hi, count as i64, offset as i64], file_row)?
         .collect()
 }
+
+/// Files per month, oldest month first, for the timeline.
+pub fn month_counts(lib: &Library) -> Result<Vec<(i64, u64)>> {
+    lib.connection()
+        .prepare_cached(
+            "SELECT month, sum(photos + videos + documents + others) FROM rows GROUP BY month ORDER BY month",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+        .collect()
+}
+
+/// How many rows come before the first row of `month` in the library (newest first), so the
+/// timeline can jump there.
+pub fn rows_before_month(lib: &Library, month: i64) -> Result<usize> {
+    lib.connection()
+        .query_row("SELECT count(*) FROM rows WHERE month > ?", [month], |r| r.get::<_, i64>(0))
+        .map(|n| n as usize)
+}
+
+/// "June 2019" for a month counted from year 0.
+pub fn month_name(month: i64) -> String {
+    format!("{} {}", MONTHS[month.rem_euclid(12) as usize], month.div_euclid(12))
+}
+
+/// The month of a date, counted from year 0.
+pub fn month_of(taken_at: i64) -> i64 {
+    month_key(taken_at)
+}

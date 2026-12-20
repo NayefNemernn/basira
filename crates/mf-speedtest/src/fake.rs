@@ -160,3 +160,64 @@ mod tests {
         assert_eq!(image::image_dimensions(d.path().join("cover0.jpg")).unwrap().0, 1920);
     }
 }
+
+/// Puts an EXIF block with the date the photo was taken right after a JPEG's start marker.
+fn with_date(jpeg: &[u8], taken_at: i64) -> Vec<u8> {
+    let (y, m, d) = mf_core::dates::civil(taken_at);
+    let s = taken_at.rem_euclid(86_400);
+    let date = format!("{y:04}:{m:02}:{d:02} {:02}:{:02}:{:02}\0", s / 3600, s / 60 % 60, s % 60);
+    let entry = |tag: u16, kind: u16, count: u32, value: u32| {
+        [tag.to_be_bytes().to_vec(), kind.to_be_bytes().to_vec(), count.to_be_bytes().to_vec(), value.to_be_bytes().to_vec()].concat()
+    };
+    let mut tiff: Vec<u8> = b"MM\0\x2a\0\0\0\x08".to_vec();
+    tiff.extend(1u16.to_be_bytes());
+    tiff.extend(entry(0x8769, 4, 1, 26));
+    tiff.extend(0u32.to_be_bytes());
+    tiff.extend(1u16.to_be_bytes());
+    tiff.extend(entry(0x9003, 2, 20, 26 + 2 + 12 + 4));
+    tiff.extend(0u32.to_be_bytes());
+    tiff.extend(date.as_bytes());
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend(tiff);
+    let mut out = jpeg[..2].to_vec();
+    out.extend([0xFF, 0xE1]);
+    out.extend(((app1.len() + 2) as u16).to_be_bytes());
+    out.extend(app1);
+    out.extend(&jpeg[2..]);
+    out
+}
+
+/// A folder like a unit's archive: `n` photos with dates inside, in event folders by year,
+/// a camera folder, some copies left on a desktop folder, and a few videos and documents.
+pub fn prepare_folder(dir: &Path, n: usize) -> std::io::Result<()> {
+    let mut r = Rng::new(7);
+    let day = 86_400i64;
+    let events: Vec<(String, i64)> = (0..24)
+        .map(|i| {
+            let start = START + r.below((END - START) as u64) as i64;
+            let year = mf_core::dates::civil(start).0;
+            (format!("{year}/{}", EVENTS[i % EVENTS.len()]), start)
+        })
+        .collect();
+    for i in 0..n {
+        let (folder, start) = match i % 10 {
+            8 => ("DCIM/100CANON".to_string(), START + r.below((END - START) as u64) as i64),
+            9 => ("Desktop copies".to_string(), START + r.below((END - START) as u64) as i64),
+            _ => events[r.below(events.len() as u64) as usize].clone(),
+        };
+        let taken = start + r.below(2 * day as u64) as i64;
+        let path = dir.join(&folder).join(format!("IMG_{:04}.JPG", i));
+        std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, 82)
+            .encode_image(&picture(1200, 800, &mut r))
+            .map_err(std::io::Error::other)?;
+        std::fs::write(&path, with_date(&bytes, taken))?;
+    }
+    for (i, (folder, _)) in events.iter().enumerate().take(6) {
+        let p = dir.join(folder);
+        std::fs::write(p.join(format!("clip_{i}.mp4")), b"not a real video")?;
+        std::fs::write(p.join("Programme.pdf"), b"%PDF-1.4\n%%EOF\n")?;
+    }
+    Ok(())
+}

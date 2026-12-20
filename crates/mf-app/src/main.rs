@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use mf_app::lock::{check_new, Problem};
+use mf_app::preview_cache::PreviewCache;
 use mf_app::settings::{space_warning, Settings};
 use mf_core::library::{Library, OpenError};
 use mf_core::worker::{Order, Worker};
@@ -13,14 +14,18 @@ use std::time::Duration;
 
 slint::include_modules!();
 
+mod library_view;
+use library_view::View;
+
 /// What the window keeps while it is open. It lives on the display thread only.
 struct State {
     settings: Settings,
     worker: Option<Worker>,
+    view: Option<View>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State { settings: Settings::load(), worker: None });
+    static STATE: RefCell<State> = RefCell::new(State { settings: Settings::load(), worker: None, view: None });
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -88,6 +93,7 @@ fn main() {
                     show_settings(&ui, &s.settings);
                     // Another folder is another library: it needs its own password.
                     s.worker = None;
+                    s.view = None;
                 });
                 lock(&ui);
             })
@@ -108,20 +114,76 @@ fn main() {
         let ui = ui.as_weak();
         move || {
             let Some(ui) = ui.upgrade() else { return };
-            with_state(|s| s.worker = None);
+            with_state(|s| {
+                s.worker = None;
+                s.view = None;
+            });
             lock(&ui);
         }
     });
 
-    // The scan line, refreshed once a second.
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), {
+    // Pages: scrolling, opening and going back.
+    fn on_view(ui: &App, f: impl FnOnce(&mut View, &App)) {
+        with_state(|s| {
+            if let Some(v) = &mut s.view {
+                f(v, ui);
+            }
+        });
+    }
+    ui.on_scrolled({
+        let ui = ui.as_weak();
+        move |by| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.scrolled(ui, by)) }
+    });
+    ui.on_open_row({
+        let ui = ui.as_weak();
+        move |i| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.open_row(ui, i.max(0) as usize)) }
+    });
+    ui.on_open_tile({
+        let ui = ui.as_weak();
+        move |i| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.open_tile(ui, i.max(0) as usize)) }
+    });
+    ui.on_back({
+        let ui = ui.as_weak();
+        move || if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.back(ui)) }
+    });
+    ui.on_step({
+        let ui = ui.as_weak();
+        move |by| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.step(ui, by)) }
+    });
+    ui.on_jump({
+        let ui = ui.as_weak();
+        move |at| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.jump(ui, at)) }
+    });
+    ui.on_pause({
         let ui = ui.as_weak();
         move || {
             let Some(ui) = ui.upgrade() else { return };
-            let Some(p) = with_state(|s| s.worker.as_ref().map(Worker::progress)) else { return };
-            ui.set_has_folders(!p.roots.is_empty());
-            ui.set_scan_line(scan_line(&p).into());
+            with_state(|s| {
+                if let Some(w) = &s.worker {
+                    w.send(if w.progress().paused { Order::Resume } else { Order::Pause });
+                }
+            });
+            ui.set_paused(!ui.get_paused());
+        }
+    });
+
+    // Previews that arrived are drawn at once; the scan line changes at most once a second.
+    let frames = slint::Timer::default();
+    frames.start(slint::TimerMode::Repeated, Duration::from_millis(30), {
+        let ui = ui.as_weak();
+        move || if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.tick(ui)) }
+    });
+    let seconds = slint::Timer::default();
+    seconds.start(slint::TimerMode::Repeated, Duration::from_secs(1), {
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            with_state(|s| {
+                let Some(p) = s.worker.as_ref().map(Worker::progress) else { return };
+                if let Some(v) = &mut s.view {
+                    v.progress(&ui, &p);
+                }
+            });
         }
     });
 
@@ -159,16 +221,22 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
             if let Some(dir) = file.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            Library::create(&file, &password).map(drop)
+            Library::create(&file, &password)
         } else {
-            Library::open(&file, &password).map(drop)
+            Library::open(&file, &password)
         };
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_lock_busy(false);
             match opened {
-                Ok(()) => {
-                    with_state(|s| s.worker = Some(Worker::start(file, password)));
+                Ok(lib) => {
+                    let threads = if std::thread::available_parallelism().map_or(1, |n| n.get()) <= 2 { 1 } else { 2 };
+                    let cache = PreviewCache::new(file.clone(), password.clone(), threads);
+                    let view = View::new(&ui, lib, cache);
+                    with_state(|s| {
+                        s.worker = Some(Worker::start(file, password));
+                        s.view = Some(view);
+                    });
                     ui.set_first_run(false);
                     ui.set_scan_line("".into());
                     ui.set_page("library".into());
@@ -200,34 +268,16 @@ fn pick_folder(ui: slint::Weak<App>, then: fn(App, PathBuf)) {
     });
 }
 
-/// The quiet line at the bottom of the library.
-fn scan_line(p: &mf_core::worker::Progress) -> String {
-    use mf_core::worker::Step;
-    if let Some(e) = &p.error {
-        return e.clone();
-    }
-    let checked = (p.checked_share(None) * 100.0).floor();
-    let offline = p.roots.iter().filter(|r| !r.online).count();
-    let drives = if offline > 0 { format!(" · {offline} drive not connected") } else { String::new() };
-    let paused = if p.paused { " · Paused" } else { "" };
-    let step = match p.step {
-        Step::Idle if p.total_photos == 0 => String::new(),
-        Step::Idle => format!("{} photos · Checked {checked}%", p.total_photos),
-        Step::Listing => format!("Listing files · {} found", p.listed),
-        Step::Dates => format!("Reading dates · {} done", p.dated),
-        Step::Previews => format!("Making previews · Checked {checked}% · {:.0} a second", p.per_second),
-    };
-    format!("{step}{drives}{paused}")
-}
-
-/// For checking the screens during development: MF_TRY_PASSWORD types a password and presses
-/// Open (or Create, twice the same), and MF_SNAPSHOT saves a picture of the window a moment
-/// later, then quits.
+/// For checking the screens during development. MF_TRY_PASSWORD types a password and presses
+/// Open (or Create, with the same twice). MF_SCRIPT then runs steps separated by ";":
+/// add:FOLDER, wait-idle, wait-scan, sleep:MS, open-row:N, open-tile:N, scroll:PIXELS,
+/// panel:NAME, back, snap:FILE.png and quit.
 fn dev_actions(ui: &App) {
     let try_password = std::env::var("MF_TRY_PASSWORD").ok();
-    let snapshot = std::env::var_os("MF_SNAPSHOT").map(PathBuf::from);
-    let panel = std::env::var("MF_PANEL").ok();
-    if try_password.is_none() && snapshot.is_none() {
+    let script: Vec<String> = std::env::var("MF_SCRIPT")
+        .map(|s| s.split(';').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect())
+        .unwrap_or_default();
+    if try_password.is_none() && script.is_empty() {
         return;
     }
     let weak = ui.as_weak();
@@ -240,23 +290,56 @@ fn dev_actions(ui: &App) {
                 ui.invoke_unlock(p.into());
             }
         }
-        let Some(path) = snapshot else { return };
-        let weak = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(1500), move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if let Some(panel) = panel {
-                ui.set_panel(panel.into());
+        run_script(ui.as_weak(), script, 0);
+    });
+}
+
+fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
+    slint::Timer::single_shot(Duration::from_millis(600), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(step) = script.get(at) else { return };
+        let (what, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        let number = arg.parse::<f32>().unwrap_or(0.0);
+        let mut next = at + 1;
+        let progress = with_state(|s| s.worker.as_ref().map(Worker::progress));
+        match what {
+            "add" => with_state(|s| {
+                if let Some(w) = &s.worker {
+                    w.send(Order::AddRoot(PathBuf::from(arg)));
+                }
+            }),
+            "wait-idle" => {
+                let done = progress.is_some_and(|p| {
+                    p.step == mf_core::worker::Step::Idle && !p.roots.is_empty() && p.previewed + p.failed >= p.total_photos
+                });
+                if !done {
+                    next = at;
+                }
             }
-            let weak = ui.as_weak();
-            slint::Timer::single_shot(Duration::from_millis(300), move || {
-                let Some(ui) = weak.upgrade() else { return };
+            "wait-scan" => {
+                if !progress.is_some_and(|p| p.step == mf_core::worker::Step::Previews) {
+                    next = at;
+                }
+            }
+            "sleep" => std::thread::sleep(Duration::from_millis(number as u64)),
+            "open-row" => ui.invoke_open_row(number as i32),
+            "open-tile" => ui.invoke_open_tile(number as i32),
+            "scroll" => ui.invoke_scrolled(number),
+            "panel" => ui.set_panel(arg.into()),
+            "back" => ui.invoke_back(),
+            "snap" => {
                 if let Ok(shot) = ui.window().take_snapshot() {
                     let _ = image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec())
-                        .map(|img| img.save(&path));
+                        .map(|img| img.save(arg));
                 }
+            }
+            "quit" => {
                 let _ = ui.hide();
                 let _ = slint::quit_event_loop();
-            });
-        });
+                return;
+            }
+            _ => eprintln!("Unknown script step: {step}"),
+        }
+        run_script(ui.as_weak(), script, next);
     });
 }

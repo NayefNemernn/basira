@@ -64,6 +64,13 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
     let command = std::env::args().nth(1).unwrap_or("all".into());
     match command.as_str() {
         "prepare" => checks::prepare(&data)?,
+        "prepare-folder" => {
+            let dir = std::env::args().nth(2).map(PathBuf::from).unwrap_or_else(|| home.join("test-folder"));
+            let n = std::env::args().nth(3).and_then(|n| n.parse().ok()).unwrap_or(2000);
+            fake::prepare_folder(&dir, n)?;
+            println!("  {n} photos written to {}", dir.display());
+            return Ok(true);
+        }
         "search" => checks::search(&data, &mut report)?,
         "ai" => checks::ai(&home, &data, &mut report)?,
         "screen" => screen::run(&home, &data, start, &mut report)?,

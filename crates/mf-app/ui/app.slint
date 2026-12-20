@@ -2,8 +2,12 @@ import { AboutSlint } from "std-widgets.slint";
 import { Theme, Outlined, Link } from "theme.slint";
 import { Words } from "text.slint";
 import { LockScreen } from "lock.slint";
+import { LibraryPage, RowItem, Sizes } from "library.slint";
+import { GroupPage, TileItem } from "group.slint";
+import { PhotoPage, Fact } from "photo.slint";
+import { BottomBar, YearMark } from "scanline.slint";
 
-export { Words }
+export { Words, Sizes, RowItem, TileItem, Fact, YearMark }
 
 // A panel that slides over the right side, with a fine line on its left.
 component SidePanel inherits Rectangle {
@@ -41,6 +45,42 @@ export component App inherits Window {
     in property <bool> has-folders;
     in property <string> scan-line;
     in-out property <string> panel: "";
+
+    // Library page
+    in property <length> cover-y;
+    in property <bool> has-cover;
+    in property <image> cover;
+    in property <string> cover-title;
+    in property <string> cover-sub;
+    in property <string> cover-counts;
+    in property <[RowItem]> rows;
+    in property <length> end-y: 10000px;
+    // Group page
+    in property <string> group-title;
+    in property <string> group-sub;
+    in property <[TileItem]> tiles;
+    // Photo page
+    in property <image> photo;
+    in property <string> photo-name;
+    in property <[Fact]> photo-facts;
+    // Bottom bar
+    in property <string> place;
+    in property <bool> paused;
+    in property <bool> scanning;
+    in property <[float]> months;
+    in property <[YearMark]> years;
+    in property <float> cursor;
+    in property <[Fact]> details;
+    out property <length> page-width: root.width;
+    out property <length> page-height: root.height - 72px - 118px;
+
+    callback scrolled(length);
+    callback open-row(int);
+    callback open-tile(int);
+    callback back();
+    callback step(int);
+    callback pause();
+    callback jump(float);
 
     callback unlock(string);
     callback create(string, string);
@@ -80,8 +120,28 @@ export component App inherits Window {
 
         // Page
         Rectangle {
-            y: 72px; height: parent.height - 72px - 44px;
-            if !root.has-folders: VerticalLayout {
+            y: 72px; height: parent.height - 72px - 118px;
+            if root.has-folders && root.page == "library": LibraryPage {
+                cover-y: root.cover-y;
+                has-cover: root.has-cover;
+                cover: root.cover;
+                cover-title: root.cover-title;
+                cover-sub: root.cover-sub;
+                cover-counts: root.cover-counts;
+                rows: root.rows;
+                end-y: root.end-y;
+                scrolled(d) => { root.scrolled(d); }
+                open-row(i) => { root.open-row(i); }
+            }
+            if root.page == "group": GroupPage {
+                title: root.group-title;
+                sub: root.group-sub;
+                tiles: root.tiles;
+                scrolled(d) => { root.scrolled(d); }
+                open-tile(i) => { root.open-tile(i); }
+                back => { root.back(); }
+            }
+            if !root.has-folders && root.page == "library": VerticalLayout {
                 alignment: center;
                 padding-left: Theme.edge;
                 spacing: 12px;
@@ -95,11 +155,44 @@ export component App inherits Window {
             }
         }
 
-        // Scan line
-        Rectangle {
-            y: parent.height - 44px; height: 44px;
-            Rectangle { y: 0px; height: 1px; background: Theme.line; }
-            Text { x: Theme.edge; text: root.scan-line; color: Theme.soft; font-size: 14px; vertical-alignment: center; }
+        BottomBar {
+            y: parent.height - 118px;
+            scan-line: root.scan-line;
+            place: root.place;
+            paused: root.paused;
+            scanning: root.scanning;
+            months: root.months;
+            years: root.years;
+            cursor: root.cursor;
+            pause => { root.pause(); }
+            details => { root.panel = root.panel == "scan" ? "" : "scan"; }
+            jump(f) => { root.jump(f); }
+        }
+
+        if root.page == "photo": PhotoPage {
+            picture: root.photo;
+            name: root.photo-name;
+            facts: root.photo-facts;
+            back => { root.back(); }
+            step(d) => { root.step(d); }
+            init => { self.focus(); }
+        }
+
+        if root.panel == "scan": SidePanel {
+            width: min(420px, parent.width);
+            x: parent.width - self.width;
+            title: Words.scan-details;
+            close => { root.panel = ""; }
+            VerticalLayout {
+                alignment: start;
+                spacing: 4px;
+                for fact in root.details: HorizontalLayout {
+                    padding-bottom: 6px;
+                    spacing: 12px;
+                    Text { text: fact.label; color: Theme.soft; font-size: 14px; horizontal-stretch: 1; min-width: 0px; wrap: word-wrap; }
+                    Text { text: fact.value; color: Theme.text; font-size: 14px; horizontal-alignment: right; horizontal-stretch: 0; }
+                }
+            }
         }
 
         if root.panel == "about": SidePanel {

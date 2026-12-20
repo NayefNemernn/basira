@@ -1,0 +1,50 @@
+import { Theme, Link } from "theme.slint";
+import { Words } from "text.slint";
+
+export struct TileItem {
+    index: int, x: length, y: length, w: length, h: length,
+    picture: image, is-photo: bool, kind: string, name: string, info: string, note: string, dim: bool,
+}
+
+export component GroupPage inherits Rectangle {
+    in property <string> title;
+    in property <string> sub;
+    in property <[TileItem]> tiles;
+    callback scrolled(length);
+    callback open-tile(int);
+    callback back();
+
+    clip: true;
+    Link { x: Theme.edge; y: 14px; text: Words.back-to-library; clicked => { root.back(); } }
+    Text { x: Theme.edge; y: 52px; width: parent.width - 2 * Theme.edge; text: root.title; color: Theme.text; font-size: 34px; font-weight: 500; overflow: elide; }
+    Text { x: Theme.edge; y: 100px; text: root.sub; color: Theme.soft; font-size: 15px; }
+
+    grid := Rectangle {
+        x: Theme.edge; y: 136px; width: parent.width - 2 * Theme.edge; height: parent.height - 136px;
+        clip: true;
+        TouchArea { scroll-event(e) => { root.scrolled(-e.delta-y); accept } }
+        for tile in root.tiles: Rectangle {
+            x: tile.x; y: tile.y; width: tile.w; height: tile.h;
+            background: tile.is-photo ? #161616 : #0a0a0a;
+            border-width: tile.is-photo ? 0px : 1px;
+            border-color: #333333;
+            clip: true;
+            opacity: tile.dim ? 0.4 : 1.0;
+            if tile.is-photo: Image { source: tile.picture; width: 100%; height: 100%; image-fit: ImageFit.cover; }
+            if !tile.is-photo: VerticalLayout {
+                padding: 14px;
+                alignment: end;
+                spacing: 4px;
+                Text { text: tile.kind; color: Theme.text; font-size: 20px; font-weight: 500; }
+                Text { text: tile.name; color: Theme.soft; font-size: 13px; overflow: elide; }
+            }
+            if tile.note != "": Text { x: 10px; y: 8px; text: tile.note; color: Theme.text; font-size: 13px; }
+            if hover.has-hover: Rectangle {
+                y: parent.height - 58px; height: 58px;
+                background: @linear-gradient(0deg, #000000ee 0%, #00000000 100%);
+                Text { x: 12px; y: 22px; width: parent.width - 24px; text: tile.info; color: Theme.text; font-size: 13px; overflow: elide; }
+            }
+            hover := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open-tile(tile.index); } }
+        }
+    }
+}

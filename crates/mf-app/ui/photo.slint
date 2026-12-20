@@ -1,0 +1,55 @@
+import { Theme, Link, Outlined } from "theme.slint";
+import { Words } from "text.slint";
+
+export struct Fact { label: string, value: string }
+
+export component PhotoPage inherits Rectangle {
+    in property <image> picture;
+    in property <string> name;
+    in property <[Fact]> facts;
+    callback back();
+    callback step(int);
+
+    background: Theme.black;
+    private property <length> aside: min(380px, root.width * 0.34);
+
+    Rectangle {
+        width: root.width - root.aside; x: 0px;
+        Image { width: parent.width - 48px; height: parent.height - 48px; source: root.picture; image-fit: ImageFit.contain; }
+        TouchArea { scroll-event(e) => { root.step(e.delta-y < 0 ? 1 : -1); accept } }
+    }
+    Rectangle {
+        x: root.width - root.aside; width: root.aside;
+        Rectangle { x: 0px; width: 1px; background: #333333; }
+        VerticalLayout {
+            padding: 28px;
+            spacing: 6px;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 18px;
+                alignment: start;
+                Link { text: Words.previous; clicked => { root.step(-1); } }
+                Link { text: Words.next; clicked => { root.step(1); } }
+                Rectangle { horizontal-stretch: 1; }
+                Link { text: Words.close; clicked => { root.back(); } }
+            }
+            Rectangle { height: 18px; }
+            Text { text: root.name; color: Theme.text; font-size: 22px; font-weight: 500; wrap: word-wrap; }
+            Rectangle { height: 12px; }
+            for fact in root.facts: VerticalLayout {
+                padding-bottom: 10px;
+                Text { text: fact.label; color: Theme.dim; font-size: 13px; }
+                Text { text: fact.value; color: Theme.text; font-size: 15px; wrap: word-wrap; }
+            }
+        }
+    }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.RightArrow { root.step(1); return accept; }
+            if e.text == Key.LeftArrow { root.step(-1); return accept; }
+            if e.text == Key.Escape { root.back(); return accept; }
+            reject
+        }
+    }
+}

@@ -1,0 +1,48 @@
+import { Theme, Link } from "theme.slint";
+import { Words } from "text.slint";
+
+export struct YearMark { x: float, label: string }
+
+// The quiet line at the bottom: what the scan is doing, and the timeline of the library.
+export component BottomBar inherits Rectangle {
+    in property <string> scan-line;
+    in property <string> place;
+    in property <bool> paused;
+    in property <bool> scanning;
+    in property <[float]> months;
+    in property <[YearMark]> years;
+    in property <float> cursor;
+    callback pause();
+    callback details();
+    callback jump(float);
+
+    height: 118px;
+    background: Theme.black;
+    Rectangle { y: 0px; height: 1px; background: Theme.line; }
+    Text { x: Theme.edge; y: 10px; text: root.place; color: Theme.text; font-size: 14px; }
+    HorizontalLayout {
+        x: root.width / 3; y: 4px; width: root.width * 2 / 3 - Theme.edge; height: 32px;
+        alignment: end;
+        spacing: 20px;
+        Text { text: root.scan-line; color: Theme.soft; font-size: 14px; vertical-alignment: center; overflow: elide; }
+        if root.scanning || root.paused: Link { text: root.paused ? Words.resume : Words.pause; clicked => { root.pause(); } }
+        Link { text: Words.scan-details; clicked => { root.details(); } }
+    }
+    bars := Rectangle {
+        x: Theme.edge; y: 38px; width: root.width - 2 * Theme.edge; height: 62px;
+        for year in root.years: Rectangle {
+            x: year.x * parent.width; y: 0px; width: 1px; height: parent.height; background: #1e1e1e;
+            Text { x: 4px; y: 0px; text: year.label; color: #6a6a6a; font-size: 11px; }
+        }
+        for size[i] in root.months: Rectangle {
+            x: i * parent.width / max(1, root.months.length); y: parent.height - self.height;
+            width: max(1px, parent.width / max(1, root.months.length) - 1px); height: size * 44px;
+            background: #6a6a6a;
+        }
+        if root.months.length > 0: Rectangle { x: root.cursor * parent.width; y: 0px; width: 1px; height: parent.height; background: white; }
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.jump(self.mouse-x / self.width); }
+        }
+    }
+}
