@@ -35,6 +35,7 @@ Plans 2 to 7 are written one at a time, each after the one before it works, beca
 - Arabic and other right-to-left file names must display and be searchable.
 - Look: pure black, sharp corners, photos edge to edge, no live blur, motion under 0.2 s.
 - Not measured here: memory during a scan (limit 700 MB) and scan speed. Both need the real scanner, so Plan 2 tests them.
+- Sample content suits military users: training, inspections, ceremonies, courses, vehicles.
 - Pin exact versions in `Cargo.toml` and commit `Cargo.lock`.
 
 ## Review Focus

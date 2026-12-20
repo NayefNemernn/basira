@@ -17,7 +17,7 @@ A desktop app that makes a very large folder (2 TB or more) of photos, videos an
 - A folder of 1 TB must become searchable quickly. [User]
 - Browse by date and recognise what happened, so dates become events (for example, a certificate ceremony). [User]
 
-It is for the user and their team only, not for public release or sale. Files are on both internal and external drives. [User]
+It is for the user and their team, who are military users. It is not for public release or sale. Sample content, wording and colours must suit that setting: training, inspections, ceremonies, courses and vehicles, in muted colours, with no family or holiday scenes. Files are on both internal and external drives. [User]
 
 The most important requirement is that it is light, works on old PCs and does not lag. [User]
 
@@ -93,7 +93,7 @@ The user approved A, with Windows 10 or newer.
 - Motion is under 0.2 seconds and can be turned off. No live blur or constant animation. Where looks and speed conflict, speed wins. [Call]
 - The large opening photo uses its own saved screen-size preview, made only for event covers, never the original file. Step 1 must include this screen in the speed test. [Call]
 
-**Mockup:** `mockup-black.html`, in the top folder, shows this look with drawn pictures and made-up numbers. It is for appearance only and is not app code. Where it differs from the sketch above, the mockup wins. It leaves out filters, the Folders page, the extra search features in 5.9, choosing between several faces, and editing people or events; those still belong in the app, in the same style. `mockup.html` is the earlier, rejected look.
+**Mockup:** `mockup-black.html`, in the top folder, shows this look with drawn pictures and made-up numbers. It is for appearance only and is not app code. Where it differs from the sketch above, the mockup wins. It leaves out filters, the Folders page, the extra search features in 5.9, choosing between several faces, and editing people or events; those still belong in the app, in the same style.
 
 ## 5. How it works
 
@@ -199,7 +199,8 @@ Previews need about 15 KB each, or roughly 7.5 GB for 500,000 photos. The app ch
 - No network code in the app, no telemetry and no automatic updates. Models are in the installer. Tests run with networking blocked.
 - Originals are opened read-only, except for an approved move.
 - Face data stays in the local index. One button deletes all face data, including from the automatic backups.
-- The index is not encrypted in the first version; the app says so and recommends full-disk encryption. [Call]
+- The index and the saved previews are encrypted with a password asked for when the app opens, because the users are military. Originals are left as they are. A lost password cannot be recovered; the folder would need a new scan. Plan 2 builds this and repeats the search speed test with it on. [Call]
+- The app keeps a list of every AI file and library it contains, with its source, version and checksum, so the user's organisation can review them before use. Some of the models come from Chinese research teams (PP-OCR, YuNet, SFace), which some organisations restrict. [Call]
 - Database changes are crash-safe, and user names and corrections are backed up automatically.
 
 ## 8. Technology
