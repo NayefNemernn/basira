@@ -204,6 +204,7 @@ Reference library: 500,000 files and 1 million faces.
 - The window opens first. The AI, the face index and the search index load after it, in the background.
 - All background work (scanning, AI, loading, sorting faces into groups) runs at the lowest thread priority on every system, so on a slow PC it never takes processor time from the screen.
 - Large JPEGs are decoded directly at reduced size for the AI.
+- A search with an uploaded photo looks for faces once, at 640 pixels. Scanning looks a second time at 1,024 pixels to find small faces in group photos.
 - Faces are kept sorted into groups of similar faces, saved on disk. A search reads the closest groups, about 1 in 16.
 - Previews are shrunk once, in the background, to the exact size they are drawn at.
 

@@ -102,15 +102,13 @@ pub fn ai(home: &Path, data: &Path, report: &mut Report) -> Outcome {
     report.add(measure("Loading the face AI", ms(start.elapsed()), "ms", None));
 
     let start = Instant::now();
-    // Opened at reduced size: the detector needs at most 1024 pixels.
-    let photo = mf_core::picture::open_for_ai(&data.join("photo.jpg"), 1024)?;
+    // A search looks for faces once, at 640 pixels, so the photo is opened only that large.
+    let photo = mf_core::picture::open_for_ai(&data.join("photo.jpg"), 640)?;
     let decode = start.elapsed();
     let small = resize(&photo, 640, 640, FilterType::Triangle);
     let shrink = start.elapsed() - decode;
     engine.detect_raw(&planes(&small), 640, 640)?;
     let detect = start.elapsed() - decode - shrink;
-    let large = resize(&photo, 1024, 1024, FilterType::Triangle);
-    engine.detect_raw(&planes(&large), 1024, 1024)?;
     let before = Instant::now();
     let print = engine.embed(&planes(&resize(&small, 112, 112, FilterType::Triangle)))?;
     let embed = before.elapsed();
@@ -119,7 +117,14 @@ pub fn ai(home: &Path, data: &Path, report: &mut Report) -> Outcome {
     }
     report.add(measure("Search with an uploaded 12 MP photo", ms(start.elapsed()), "ms", Some(2000.0)));
 
-    let mut per_photo = decode + shrink + detect + embed * 2;
+    // Scanning also looks again at 1024 pixels, to find small faces in group photos.
+    let start = Instant::now();
+    let photo = mf_core::picture::open_for_ai(&data.join("photo.jpg"), 1024)?;
+    engine.detect_raw(&planes(&resize(&photo, 1024, 1024, FilterType::Triangle)), 1024, 1024)?;
+    let small_faces = start.elapsed();
+    report.add(measure("Looking for small faces (scanning only)", ms(small_faces), "ms", None));
+
+    let mut per_photo = decode + shrink + detect + small_faces + embed * 2;
     for (name, file, shape, counts) in [
         ("Looking for text in a photo", "text_detect.onnx", [1, 3, 640, 640], true),
         ("Reading one line of English", "text_english.onnx", [1, 3, 48, 320], false),

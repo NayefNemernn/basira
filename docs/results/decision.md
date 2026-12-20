@@ -2,7 +2,7 @@
 
 **Outcome: Stop and ask the user: a real PC must decide.**
 
-On a modern computer every target is met. On the simulated 2013 laptop, opening, memory and most searches now meet their targets after two rounds of fixes. Scrolling, text search and the uploaded-photo search do not.
+On a modern computer every target is met. On the simulated 2013 laptop, opening, memory, the uploaded-photo search and most other searches now meet their targets after three rounds of fixes. Scrolling and text search do not.
 
 The simulation itself turned out to be unfair for pauses (explained below), so it cannot settle the question. The Windows test on the slowest team PC decides. **Windows: not tested.**
 
@@ -19,11 +19,13 @@ The slowed-down machine is Linux with no graphics card, 4 GB of memory and no ne
 | Search text inside photos | 200 ms | 11 ms | 350 ms | 9 ms | 164 ms |
 | Search dates | 200 ms | 0.1 ms | 17 ms | 4 ms | 23 ms |
 | Search 1 million faces | 200 ms | 0.4 ms | **56 ms** | 41 ms | 1,120 ms |
-| Search with an uploaded photo | 2 s | 0.17 s | 4.2 s | **2.0 s** | 11 s |
+| Search with an uploaded photo | 2 s | 0.12 s | **0.32–0.45 s** ² | 2.0 s | 11 s |
 | Memory | 300 MB | 190–260 MB | **241 MB** | 243 MB | not read |
-| First scan with all AI | — | 5,600 photos/hour | 650 photos/hour | 2,400 photos/hour | 500 photos/hour |
+| First scan with all AI | — | 7,900–8,500 photos/hour ² | 720–1,550 photos/hour ² | 2,400 photos/hour | 500 photos/hour |
 
 ¹ With software drawing. On the Mac, most of its drawing time is macOS converting colours, which Linux and Windows do not do. With FemtoVG drawing, the Mac draws 59 pictures per second.
+
+² Measured after the third fix, which finds faces in an uploaded photo once instead of twice. The 0.6-core and 0.2-core columns were measured before it. Scanning now includes the second look for small faces, which was left out before.
 
 Bold marks results that improved from failing to passing. The full reports are in this folder. The reports from before the fixes are in `before-fixes/`.
 
@@ -44,12 +46,12 @@ This is why the 0.6-core runs paused longer than the 0.34-core runs, and why rep
 4. **Scrolling:**
    - Previews are shrunk once, in the background, to the exact size they are drawn at.
    - All background work runs at the lowest priority on Linux, macOS and Windows.
-5. **Opening:** the AI, faces and search index load after the window opens. This is now a rule in the design.
+5. **Uploaded photo, second round:** a search looks for faces once, at 640 pixels, so the photo is opened at a quarter of its size. Scanning still looks a second time at 1,024 pixels to find small faces in group photos. 2013 estimate: 4.2 → 0.32–0.45 s.
+6. **Opening:** the AI, faces and search index load after the window opens. This is now a rule in the design.
 
 ## Still open
 
 - **Text search on a slow machine:** 350 ms at the 2013 estimate. The likely cause is the shared processor share described above, since it was 9 ms at 0.6 core.
-- **Uploaded photo:** 2.0–4.2 s. The test runs the face detector twice (at 640 and 1024 pixels). The app needs only the first for a search, which would remove about a third.
 - **Scrolling:** must be judged on a real PC.
 - **Drawing method:** software drawing was the steadiest on the slowed machine. If team PCs have graphics cards, FemtoVG scrolls more smoothly.
 
