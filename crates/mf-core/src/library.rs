@@ -360,6 +360,18 @@ impl Library {
         if let Some(id) = found {
             return Ok(id);
         }
+        // The same folder on the same drive, now under another letter or path: keep it, so its
+        // files are not all added a second time.
+        if let Some(v) = &volume {
+            let name = Path::new(path.as_ref()).file_name().map(|n| n.to_owned());
+            let moved = self.roots()?.into_iter().find(|r| {
+                r.volume.as_deref() == Some(v.as_str()) && r.path.file_name().map(|n| n.to_owned()) == name && !r.path.is_dir()
+            });
+            if let Some(r) = moved {
+                self.db.execute("UPDATE roots SET path = ? WHERE id = ?", params![path, r.id])?;
+                return Ok(r.id);
+            }
+        }
         self.db.execute("INSERT INTO roots (path, volume) VALUES (?, ?)", params![path, volume])?;
         Ok(self.db.last_insert_rowid())
     }
@@ -504,11 +516,11 @@ impl Library {
         self.db
             .prepare_cached(&format!(
                 "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
-                 WHERE f.date_source = ?1 AND f.date_checked = 0 AND f.kind IN (?2, ?3)
+                 WHERE f.date_source != ?1 AND f.date_checked = 0 AND f.kind IN (?2, ?3)
                  AND f.state = ?4 AND r.online ORDER BY f.order_id DESC LIMIT ?5"
             ))?
             .query_map(
-                params![source_code(DateSource::File), kind_code(Kind::Photo), kind_code(Kind::Video),
+                params![source_code(DateSource::Inside), kind_code(Kind::Photo), kind_code(Kind::Video),
                         state_code(State::Ok), limit as i64],
                 file_row,
             )?

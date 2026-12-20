@@ -431,6 +431,10 @@ impl View {
 
     /// The scan's progress, once a second.
     pub fn progress(&mut self, ui: &App, p: &Progress) {
+        // New files may match the search on screen: search again once the scan saved more.
+        if p.changed != self.last_changed && !self.search_text.trim().is_empty() && self.ask_at.is_none() {
+            self.ask_at = Some(Instant::now());
+        }
         if p.changed != self.last_changed {
             self.last_changed = p.changed;
             self.reload(ui);
@@ -443,10 +447,6 @@ impl View {
         }
         self.scanning = scanning;
         self.checked = checked;
-        // New files may match: search again once the scan saved more.
-        if p.changed != self.last_changed && !self.search_text.trim().is_empty() && self.ask_at.is_none() {
-            self.ask_at = Some(Instant::now());
-        }
         ui.set_paused(p.paused);
         ui.set_scanning(p.step != Step::Idle);
         ui.set_scan_line(scan_line(p).into());

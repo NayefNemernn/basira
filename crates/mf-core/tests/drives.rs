@@ -30,3 +30,26 @@ fn moved_root_is_found() {
     assert_eq!(find_moved_root(&vol, &old, &[other]), None);
     assert_eq!(find_moved_root("another drive", &old, &[new]), None);
 }
+
+#[cfg(unix)]
+#[test]
+fn moved_places_keep_the_path_inside_the_drive() {
+    use mf_core::drives::moved_places;
+    use std::path::{Path, PathBuf};
+    let mounts = [PathBuf::from("/Volumes/USB 2"), PathBuf::from("/Volumes/Other")];
+    assert_eq!(
+        moved_places(Path::new("/Volumes/USB/Photos/2019"), &mounts),
+        [PathBuf::from("/Volumes/USB 2/Photos/2019"), PathBuf::from("/Volumes/Other/Photos/2019")]
+    );
+    assert_eq!(moved_places(Path::new("/Volumes/USB"), &mounts), mounts, "a whole drive");
+    let mounts = [PathBuf::from("/media/sam/DRIVE")];
+    assert_eq!(moved_places(Path::new("/run/media/sam/OLD/Photos"), &mounts), [PathBuf::from("/media/sam/DRIVE/Photos")]);
+    assert!(moved_places(Path::new("/home/sam/Pictures"), &mounts).is_empty(), "folders on the system drive do not move");
+}
+#[test]
+fn a_whole_drive_is_found_by_its_identity() {
+    let d = tempfile::tempdir().unwrap();
+    let vol = volume_id(d.path()).unwrap();
+    // A whole drive has no folder name to compare, so its identity alone decides.
+    assert_eq!(find_moved_root(&vol, std::path::Path::new("/"), &[d.path().to_path_buf()]), Some(d.path().to_path_buf()));
+}

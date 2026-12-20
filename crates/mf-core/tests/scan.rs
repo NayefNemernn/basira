@@ -133,3 +133,33 @@ fn arabic_and_odd_names() {
     let dated = &s.lib.search("IMG", KindFilter::All, 1).unwrap()[0];
     assert_eq!((dated.taken_at, dated.date_source), (1_560_508_200, mf_core::library::DateSource::Name));
 }
+
+#[test]
+fn drive_pulled_mid_folder_removes_nothing() {
+    let mut names: Vec<String> = (0..2500).map(|i| format!("a/{i}.jpg")).collect();
+    names.push("deleted earlier.jpg".into());
+    let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    let mut s = setup(&refs);
+    assert_eq!(run(&mut s).added, 2501);
+    // A file that really is gone, but the drive is pulled before the listing ends:
+    // nothing can be trusted, so nothing is removed this time.
+    std::fs::remove_file(s.root.join(names.pop().unwrap())).unwrap();
+    // Every file changes, so the second listing writes a group partway through the folder.
+    for n in &names {
+        write(&s.root, n, b"changed and longer");
+    }
+    let root = s.root.clone();
+    let moved = root.with_extension("pulled");
+    let pulled = std::cell::Cell::new(false);
+    let report = list(&mut s.lib, s.id, &AtomicBool::new(false), &|_| {
+        if !pulled.replace(true) {
+            std::fs::rename(&root, &moved).unwrap();
+        }
+    })
+    .unwrap();
+    std::fs::rename(&moved, &root).unwrap();
+    assert!(pulled.get());
+    assert_eq!(report.removed, 0);
+    assert_eq!(all_names(&s.lib).len(), 2501, "nothing is removed while the drive is away");
+    assert!(report.offline, "the drive is reported offline");
+}

@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 const BATCH: usize = 16;
 /// Files whose dates are read in one go.
 const DATE_BATCH: usize = 64;
+/// How often, when idle, to look for drives that came, went or moved. A few file details per
+/// added folder, so it costs nothing.
+const RECHECK: Duration = Duration::from_secs(5);
 /// Progress is shown at most this often.
 const PUBLISH_EVERY: Duration = Duration::from_millis(250);
 
@@ -125,6 +128,11 @@ impl Worker {
     /// Starts the background scan with its own connection to the library. It first looks at
     /// the folders already added, then waits for orders.
     pub fn start(lib_path: PathBuf, password: String) -> Worker {
+        Worker::start_checking_every(lib_path, password, RECHECK)
+    }
+
+    /// As `start`, looking for drives that came, went or moved every `every`.
+    pub fn start_checking_every(lib_path: PathBuf, password: String, every: Duration) -> Worker {
         let shared = Arc::new(Shared {
             control: Mutex::new(Control { rescan: true, ..Control::default() }),
             wake: Condvar::new(),
@@ -134,7 +142,7 @@ impl Worker {
         let inner = shared.clone();
         let thread = std::thread::Builder::new()
             .name("scan".into())
-            .spawn(move || run(&inner, &lib_path, &password))
+            .spawn(move || run(&inner, &lib_path, &password, every))
             .ok();
         Worker { shared, thread }
     }
@@ -165,11 +173,12 @@ impl Worker {
 }
 
 impl Drop for Worker {
+    /// Asks the scan to stop and returns at once: the window never waits for a batch of
+    /// pictures to finish. The thread ends by itself; its writes are whole transactions, so
+    /// one cut short by the program closing leaves the library as it was.
     fn drop(&mut self) {
         self.send(Order::Stop);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.thread.take();
     }
 }
 
@@ -313,7 +322,7 @@ fn hold(shared: &Shared, report: &mut Report, lib: &Library) -> bool {
     c.has_new_scan()
 }
 
-fn run(shared: &Shared, lib_path: &std::path::Path, password: &str) {
+fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Duration) {
     lower_this_thread();
     let mut report = Report { shared, now: Progress::default(), shown_at: Instant::now(), previews_started: None };
     let mut lib = match Library::open(lib_path, password) {
@@ -336,7 +345,13 @@ fn run(shared: &Shared, lib_path: &std::path::Path, password: &str) {
                 if c.has_new_scan() {
                     break;
                 }
-                c = shared.wake.wait(c).unwrap_or_else(|e| e.into_inner());
+                c = shared.wake.wait_timeout(c, every).unwrap_or_else(|e| e.into_inner()).0;
+                if !c.has_new_scan() && !c.paused {
+                    drop(c);
+                    let changed = drives_changed(&lib);
+                    c = shared.control();
+                    c.rescan |= changed;
+                }
             }
             if c.stop {
                 break;
@@ -400,12 +415,7 @@ fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) ->
         if files.is_empty() {
             break;
         }
-        let found: Vec<(i64, Option<i64>)> = files
-            .iter()
-            .map(|f| (f.key, lib.full_path(f).ok().and_then(|p| date_inside(&p))))
-            .collect();
-        lib.finish_dates(&found)?;
-        report.now.dated += found.len() as u64;
+        report.now.dated += date_batch(lib, &files, &shared.stop_listing)?;
         report.saved(lib);
     }
 
@@ -518,6 +528,55 @@ fn folders_first(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut R
     }
 }
 
+/// Reads the date inside each file and saves what was found. Returns how many were looked at.
+/// A file that cannot be found is only taken as gone when its drive is still here. When the
+/// drive is away it is marked away and its files are left as they are, to be read once it
+/// is back.
+fn date_batch(lib: &mut Library, files: &[FileRow], stop: &AtomicBool) -> rusqlite::Result<u64> {
+    let mut found = Vec::with_capacity(files.len());
+    for f in files {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(path) = lib.full_path(f) else { continue };
+        match date_inside(&path) {
+            Some(t) => found.push((f.key, Some(t))),
+            None if path.exists() || !mark_if_away(lib, f.root)? => found.push((f.key, None)),
+            None => {}
+        }
+    }
+    lib.finish_dates(&found)?;
+    Ok(found.len() as u64)
+}
+
+/// Marks a drive away when it is no longer there. Returns whether it is away.
+fn mark_if_away(lib: &mut Library, root: i64) -> rusqlite::Result<bool> {
+    let Some(info) = lib.roots()?.into_iter().find(|r| r.id == root) else { return Ok(false) };
+    if crate::scan::root_here(&info).is_some() {
+        return Ok(false);
+    }
+    lib.set_root_online(root, false, &info.path)?;
+    Ok(true)
+}
+
+/// Whether a file could not be read because its drive is away (which is then marked away).
+fn gone_with_drive(lib: &mut Library, key: i64) -> rusqlite::Result<bool> {
+    match lib.get(key)? {
+        Some(f) => mark_if_away(lib, f.root),
+        None => Ok(false),
+    }
+}
+
+/// Whether the drives are not as the library last saw them: one came, went or moved.
+fn drives_changed(lib: &Library) -> bool {
+    lib.roots().is_ok_and(|roots| {
+        roots.iter().any(|r| match crate::scan::root_here(r) {
+            Some(path) => !r.online || path != r.path,
+            None => r.online,
+        })
+    })
+}
+
 fn job(lib: &Library, file: &FileRow, wanted: Wanted) -> Option<Job> {
     lib.full_path(file).ok().map(|path| Job { key: file.key, path, wanted })
 }
@@ -527,6 +586,8 @@ fn save(lib: &mut Library, made: Vec<Made>) -> rusqlite::Result<()> {
     for m in made {
         match m.small {
             Some(Ok(bytes)) => small.push((m.key, bytes)),
+            // Gone with its drive: left as it is, to be made once the drive is back.
+            Some(Err(PreviewError::Gone)) if gone_with_drive(lib, m.key)? => {}
             Some(Err(_)) => failed.push(m.key),
             None => {}
         }
@@ -537,4 +598,56 @@ fn save(lib: &mut Library, made: Vec<Made>) -> rusqlite::Result<()> {
         }
     }
     lib.put_previews(&small, &covers, &failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    /// A listed drive with three photos, then pulled out.
+    fn pulled() -> (tempfile::TempDir, Library, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("Drive");
+        std::fs::create_dir(&root).unwrap();
+        for i in 0..3 {
+            image::RgbImage::new(8, 8).save(root.join(format!("p{i}.jpg"))).unwrap();
+        }
+        let mut lib = Library::create(&d.path().join("lib.db"), "test pass").unwrap();
+        let id = lib.add_root(&root, volume_id(&root)).unwrap();
+        crate::scan::list(&mut lib, id, &AtomicBool::new(false), &|_| {}).unwrap();
+        let away = d.path().join("away");
+        std::fs::rename(&root, &away).unwrap();
+        (d, lib, root, away)
+    }
+    fn plug_back(lib: &mut Library, root: &PathBuf, away: &PathBuf) {
+        std::fs::rename(away, root).unwrap();
+        lib.set_root_online(1, true, root).unwrap();
+    }
+
+    #[test]
+    fn dates_are_not_marked_while_the_drive_is_away() {
+        let (_d, mut lib, root, away) = pulled();
+        let files = lib.needs_date(10).unwrap();
+        assert_eq!(files.len(), 3);
+        date_batch(&mut lib, &files, &AtomicBool::new(false)).unwrap();
+        assert!(!lib.roots().unwrap()[0].online, "the drive is marked away");
+        plug_back(&mut lib, &root, &away);
+        assert_eq!(lib.needs_date(10).unwrap().len(), 3, "dates are read again once it is back");
+    }
+
+    #[test]
+    fn previews_are_not_failed_while_the_drive_is_away() {
+        let (_d, mut lib, root, away) = pulled();
+        let made: Vec<Made> = lib
+            .needs_preview(10)
+            .unwrap()
+            .iter()
+            .map(|f| Made { key: f.key, small: Some(Err(PreviewError::Gone)), cover: None })
+            .collect();
+        assert_eq!(made.len(), 3);
+        save(&mut lib, made).unwrap();
+        plug_back(&mut lib, &root, &away);
+        assert_eq!(lib.needs_preview(10).unwrap().len(), 3, "previews are made once it is back");
+    }
 }

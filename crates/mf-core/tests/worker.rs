@@ -119,3 +119,19 @@ fn missing_drive_is_reported_not_emptied() {
     assert!(!p.roots[0].online);
     assert_eq!(Library::open(&db, PASSWORD).unwrap().count().unwrap(), 200);
 }
+
+#[test]
+fn a_drive_that_comes_back_is_noticed() {
+    let (d, root, db) = tree();
+    let w = Worker::start_checking_every(db.clone(), PASSWORD.into(), Duration::from_millis(200));
+    w.send(Order::AddRoot(root.clone()));
+    wait_for(&w, "the end", finished);
+    let away = d.path().join("away");
+    std::fs::rename(&root, &away).unwrap();
+    wait_for(&w, "the drive to go", |p| p.roots.first().is_some_and(|r| !r.online));
+    std::fs::rename(&away, &root).unwrap();
+    wait_for(&w, "the drive to come back", |p| p.roots.first().is_some_and(|r| r.online) && finished(p));
+    let lib = Library::open(&db, PASSWORD).unwrap();
+    assert_eq!(lib.count().unwrap(), 200);
+    assert_eq!(lib.needs_preview(10).unwrap().len(), 0, "previews were kept, not made again");
+}

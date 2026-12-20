@@ -117,7 +117,7 @@ pub fn report() -> String {
                 rows.push(format!("| Pauses over 50 ms, {name} | {} in {:.0} s | |", over(*from, *to), to - from));
             }
             for (i, s) in l.searches.iter().enumerate() {
-                rows.push(format!("| Name search {}: key press to results (150 ms of it is waiting for more typing) | {s:.0} ms | 500 ms |", i + 1));
+                rows.push(format!("| Name search {}: key press to results (150 ms of it is waiting for more typing) | {s:.0} ms | 350 ms |", i + 1));
             }
             rows.push(format!("| Most memory used | {:.0} MB | 300 MB |", l.peak.load(Ordering::Relaxed) as f64 / 1e6));
             rows

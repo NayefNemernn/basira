@@ -178,3 +178,23 @@ fn states_and_roots() {
     assert_eq!(l.add_root(Path::new("/other"), Some("vol-2".into())).unwrap(), 2);
     assert_eq!(l.roots().unwrap()[1].volume.as_deref(), Some("vol-2"));
 }
+
+#[test]
+fn adding_a_moved_drive_again_reuses_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut lib = Library::create(&d.path().join("lib.db"), "test pass").unwrap();
+    let (old, new) = (d.path().join("E/Photos"), d.path().join("F/Photos"));
+    let id = lib.add_root(&old, Some("drive 1".into())).unwrap();
+    lib.set_root_online(id, false, &old).unwrap();
+    assert_eq!(lib.add_root(&new, Some("drive 1".into())).unwrap(), id, "the same drive, now at F");
+    let roots = lib.roots().unwrap();
+    assert_eq!((roots.len(), roots[0].path.clone()), (1, new));
+    assert_ne!(lib.add_root(&d.path().join("G/Photos"), Some("drive 2".into())).unwrap(), id, "another drive is another folder");
+}
+#[test]
+fn name_dated_photos_still_get_their_inside_date() {
+    let mut e = entry("IMG_20190601_120000.jpg", 1_559_390_400, "");
+    e.date_source = DateSource::Name;
+    let (lib, _d) = build(vec![e]);
+    assert_eq!(lib.needs_date(10).unwrap().len(), 1, "inside comes before the name");
+}

@@ -20,9 +20,9 @@ pub fn kind_of(name: &str) -> Kind {
 
 use crate::dates::date_in_name;
 use crate::drives::{is_cloud_only, volume_id};
-use crate::library::{DateSource, Entry, Library};
+use crate::library::{DateSource, Entry, Library, Root};
 use rusqlite::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Files are written to the index in groups this big. Each group is searchable at once.
@@ -52,23 +52,39 @@ fn seconds(t: std::io::Result<std::time::SystemTime>) -> i64 {
 /// removed. Reads only folder entries and file details, never file contents, and never
 /// follows links. `progress` gets the number of files seen after each group is written.
 /// When `stop` is set it ends after the current group and removes nothing.
-pub fn list(lib: &mut Library, root: i64, stop: &AtomicBool, progress: &dyn Fn(u64)) -> Result<ListReport> {
-    let mut report = ListReport::default();
-    let Some(info) = lib.roots()?.into_iter().find(|r| r.id == root) else {
-        return Ok(report);
-    };
-    let here = info.path.is_dir() && match &info.volume {
-        Some(v) => volume_id(&info.path).as_deref() == Some(v.as_str()),
+/// Where an added folder is right now: its own path when its drive is there, the new path
+/// when its drive came back under another letter or path, or `None` when it is away.
+pub fn root_here(info: &Root) -> Option<PathBuf> {
+    let same_drive = |path: &Path| match &info.volume {
+        Some(v) => volume_id(path).as_deref() == Some(v.as_str()),
         None => true,
     };
-    if !here {
+    if info.path.is_dir() && same_drive(&info.path) {
+        return Some(info.path.clone());
+    }
+    crate::drives::relocate(info.volume.as_deref()?, &info.path)
+}
+
+pub fn list(lib: &mut Library, root: i64, stop: &AtomicBool, progress: &dyn Fn(u64)) -> Result<ListReport> {
+    let mut report = ListReport::default();
+    let Some(mut info) = lib.roots()?.into_iter().find(|r| r.id == root) else {
+        return Ok(report);
+    };
+    let Some(path) = root_here(&info) else {
         lib.set_root_online(root, false, &info.path)?;
         report.offline = true;
         return Ok(report);
+    };
+    if !info.online || path != info.path {
+        lib.set_root_online(root, true, &path)?;
+        info.path = path;
     }
-    if !info.online {
-        lib.set_root_online(root, true, &info.path)?;
-    }
+    let present = |path: &Path| {
+        path.is_dir() && match &info.volume {
+            Some(v) => volume_id(path).as_deref() == Some(v.as_str()),
+            None => true,
+        }
+    };
 
     // What is left in `known` at the end was not found, so it was deleted.
     let mut known = lib.known(root)?;
@@ -96,14 +112,26 @@ pub fn list(lib: &mut Library, root: i64, stop: &AtomicBool, progress: &dyn Fn(u
                 continue;
             }
         };
+        // A read error inside a folder usually means the drive went away: stop reading the
+        // folder and keep what is known in it, rather than taking the rest for deleted.
+        let give_up = |unread: &mut Vec<String>, report: &mut ListReport| {
+            report.unreadable += 1;
+            unread.push(prefix.clone());
+        };
         for entry in entries {
             if stop.load(Ordering::Relaxed) {
                 stopped = true;
                 break 'walk;
             }
-            let Ok(entry) = entry else { continue };
+            let Ok(entry) = entry else {
+                give_up(&mut unread, &mut report);
+                break;
+            };
             // The entry's own type: a link is a link, never what it points to.
-            let Ok(kind) = entry.file_type() else { continue };
+            let Ok(kind) = entry.file_type() else {
+                give_up(&mut unread, &mut report);
+                break;
+            };
             if kind.is_symlink() {
                 continue;
             }
@@ -119,8 +147,15 @@ pub fn list(lib: &mut Library, root: i64, stop: &AtomicBool, progress: &dyn Fn(u
             if !kind.is_file() {
                 continue;
             }
-            // A file deleted while listing is simply not there.
-            let Ok(meta) = entry.metadata() else { continue };
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                // A file deleted while listing is simply not there, as long as its folder is.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir.is_dir() => continue,
+                Err(_) => {
+                    give_up(&mut unread, &mut report);
+                    break;
+                }
+            };
             report.seen += 1;
             let (size, modified) = (meta.len(), seconds(meta.modified()));
             match known.remove(&rel) {
@@ -150,6 +185,12 @@ pub fn list(lib: &mut Library, root: i64, stop: &AtomicBool, progress: &dyn Fn(u
     }
     flush(lib, &mut batch, &report)?;
     if stopped {
+        return Ok(report);
+    }
+    // Removing is only safe when the drive is still here, and is the same drive.
+    if !present(&info.path) {
+        lib.set_root_online(root, false, &info.path)?;
+        report.offline = true;
         return Ok(report);
     }
 

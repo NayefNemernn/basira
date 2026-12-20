@@ -27,6 +27,27 @@ struct Want {
 
 type Queue = Arc<(Mutex<Vec<Want>>, Condvar)>;
 
+static READERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Reader threads running right now, in every cache. Each holds an open, unlocked library.
+pub fn reader_threads() -> usize {
+    READERS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Counts a reader thread for as long as it lives.
+struct Counted;
+impl Counted {
+    fn new() -> Counted {
+        READERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Counted
+    }
+}
+impl Drop for Counted {
+    fn drop(&mut self) {
+        READERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub struct PreviewCache {
     ready: HashMap<Want, (Image, u64)>,
     asked: HashSet<Want>,
@@ -34,6 +55,22 @@ pub struct PreviewCache {
     queue: Queue,
     done: mpsc::Receiver<(Want, Option<Pixels>)>,
     tick: u64,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for PreviewCache {
+    /// Ends the reader threads, so no open library stays behind after Lock.
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            let _q = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.queue.1.notify_all();
+        }
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
 }
 
 /// Crops a picture to the shape of the tile, keeping the middle, and shrinks it to exactly
@@ -67,15 +104,22 @@ impl PreviewCache {
     pub fn new(lib_path: PathBuf, password: String, threads: usize) -> PreviewCache {
         let queue: Queue = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
         let (send, done) = mpsc::channel();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut handles = Vec::new();
         for _ in 0..threads.max(1) {
             let (queue, send, lib_path, password) = (queue.clone(), send.clone(), lib_path.clone(), password.clone());
-            std::thread::spawn(move || {
+            let stop = stop.clone();
+            handles.push(std::thread::spawn(move || {
+                let _alive = Counted::new();
                 mf_core::background::lower_this_thread();
                 let lib = Library::open(&lib_path, &password).ok();
                 loop {
                     let want = {
                         let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
+                            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                                return;
+                            }
                             match q.pop() {
                                 Some(w) => break w,
                                 None => q = queue.1.wait(q).unwrap_or_else(|e| e.into_inner()),
@@ -98,7 +142,7 @@ impl PreviewCache {
                         return;
                     }
                 }
-            });
+            }));
         }
         PreviewCache {
             ready: HashMap::new(),
@@ -107,6 +151,8 @@ impl PreviewCache {
             queue,
             done,
             tick: 0,
+            stop,
+            threads: handles,
         }
     }
 

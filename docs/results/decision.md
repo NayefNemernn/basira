@@ -66,5 +66,5 @@ The index is now encrypted with SQLCipher 4.21. On this Mac, with 500,000 files,
 ## The first app (Plan 2)
 
 The app opens a 500,000-file library in under 0.1 s on the Mac and 0.7 s on the slowed machine,
-scrolls rows without a pause over 50 ms, and answers name searches in 0.2–0.5 s including the
-deliberate typing wait. Full numbers: `plan-2-results.md`.
+scrolls rows without a pause over 50 ms, even during a scan. Name search meets its 0.2 s target
+on the Mac (40–60 ms) but not yet on the slowed machine (up to 330 ms). Full numbers: `plan-2-results.md`.

@@ -129,3 +129,16 @@ fn timeline_months() {
     assert_eq!(mf_core::rows::rows_before_month(&l, june).unwrap(), 1);
     assert_eq!(mf_core::rows::rows_before_month(&l, june - 5).unwrap(), 3);
 }
+#[cfg_attr(debug_assertions, ignore = "timed: run with --release")]
+#[test]
+fn the_last_page_of_a_huge_event_is_fast() {
+    let (mut l, _d) = lib();
+    let files: Vec<Entry> = (0..100_000).map(|i| entry(&format!("Big/IMG_{i}.jpg"), JUNE_1_2019 + i)).collect();
+    for part in files.chunks(10_000) { l.upsert(part).unwrap(); }
+    let row = library_rows(&l, 0, 1).unwrap().remove(0);
+    let t = std::time::Instant::now();
+    let page = mf_core::rows::row_files(&l, &row, 99_800, 200).unwrap();
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(page.len(), 200);
+    assert!(ms < 16.0, "the last of 100,000 files took {ms:.1} ms on the display thread");
+}
