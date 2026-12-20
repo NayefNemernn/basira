@@ -1,0 +1,55 @@
+// The approved look: pure black, white text, fine grey lines and sharp corners.
+
+export global Theme {
+    out property <color> black: #000000;
+    out property <color> field: #050505;
+    out property <color> panel: #0a0a0a;
+    out property <color> line: #2b2b2b;
+    out property <color> frame: #4a4a4a;
+    out property <color> frame-focus: #bbbbbb;
+    out property <color> text: #ffffff;
+    out property <color> bright: #e9e9e9;
+    out property <color> soft: #b4b4b4;
+    out property <color> dim: #9b9b9b;
+    out property <length> edge: 36px;
+}
+
+// A white-outlined button with sharp corners, as in the mockup.
+export component Outlined inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 40px;
+    min-width: label.preferred-width + 36px;
+    border-width: 1px;
+    border-color: touch.has-hover && root.enabled ? #e6e6e6 : #777777;
+    background: touch.has-hover && root.enabled ? #e6e6e6 : #00000077;
+    label := Text {
+        text: root.text;
+        color: touch.has-hover && root.enabled ? #000000 : #e6e6e6;
+        font-size: 15px;
+        font-weight: 500;
+    }
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { if root.enabled { root.clicked(); } }
+    }
+}
+
+// Plain text that acts as a button: menu items.
+export component Link inherits Rectangle {
+    in property <string> text;
+    in property <bool> current: false;
+    callback clicked;
+    min-width: label.preferred-width;
+    height: 32px;
+    label := Text {
+        x: 0px;
+        text: root.text;
+        color: root.current || touch.has-hover ? #ffffff : #d0d0d0;
+        font-size: 16px;
+        font-weight: root.current ? 700 : 400;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
+}

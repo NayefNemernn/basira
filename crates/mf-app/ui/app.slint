@@ -1,0 +1,157 @@
+import { AboutSlint } from "std-widgets.slint";
+import { Theme, Outlined, Link } from "theme.slint";
+import { Words } from "text.slint";
+import { LockScreen } from "lock.slint";
+
+export { Words }
+
+// A panel that slides over the right side, with a fine line on its left.
+component SidePanel inherits Rectangle {
+    in property <string> title;
+    callback close;
+    background: Theme.panel;
+    TouchArea { } // clicks inside do not reach the page below
+    Rectangle { x: 0px; width: 1px; background: #333333; }
+    Text { x: 28px; y: 26px; text: root.title; color: Theme.text; font-size: 22px; font-weight: 500; }
+    Link { x: parent.width - 28px - self.min-width; y: 22px; width: self.min-width; text: Words.close; clicked => { root.close(); } }
+    Rectangle {
+        x: 28px; y: 76px; width: parent.width - 56px; height: parent.height - 100px;
+        @children
+    }
+}
+
+export component App inherits Window {
+    title: Words.app-name;
+    background: Theme.black;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 800px;
+    min-height: 560px;
+    default-font-size: 16px;
+
+    // "lock", "library", "group" or "photo".
+    in-out property <string> page: "lock";
+    in property <bool> first-run;
+    in property <bool> lock-busy;
+    in property <string> lock-message;
+    in property <string> space-warning;
+    in property <string> version;
+    in property <string> index-folder;
+    in property <bool> motion: true;
+    in property <bool> has-folders;
+    in property <string> scan-line;
+    in-out property <string> panel: "";
+
+    callback unlock(string);
+    callback create(string, string);
+    callback add-folder();
+    callback change-index-folder();
+    callback toggle-motion();
+    callback lock-now();
+
+    public function clear-lock() { lock.clear(); }
+
+    if root.page != "lock": Rectangle {
+        // Menu
+        header := Rectangle {
+            y: 0px; height: 72px;
+            HorizontalLayout {
+                padding-left: Theme.edge; padding-right: Theme.edge;
+                spacing: 26px;
+                alignment: start;
+                Image {
+                    source: @image-url("../../../assets/brand/eagle.png");
+                    width: 78px; height: 78px * 114 / 520;
+                    y: (72px - self.height) / 2;
+                    opacity: 0.72;
+                }
+                Link { y: 20px; text: Words.library; current: root.page == "library"; clicked => { root.page = "library"; } }
+            }
+            HorizontalLayout {
+                padding-right: Theme.edge;
+                spacing: 26px;
+                alignment: end;
+                Link { y: 20px; text: Words.settings; clicked => { root.panel = root.panel == "settings" ? "" : "settings"; } }
+                Link { y: 20px; text: Words.about; clicked => { root.panel = root.panel == "about" ? "" : "about"; } }
+                Link { y: 20px; text: Words.lock; clicked => { root.lock-now(); } }
+                Outlined { y: 16px; text: Words.add-folder; clicked => { root.add-folder(); } }
+            }
+        }
+
+        // Page
+        Rectangle {
+            y: 72px; height: parent.height - 72px - 44px;
+            if !root.has-folders: VerticalLayout {
+                alignment: center;
+                padding-left: Theme.edge;
+                spacing: 12px;
+                Text { text: Words.empty-title; color: Theme.text; font-size: 34px; font-weight: 500; }
+                Text { text: Words.empty-line; color: Theme.soft; font-size: 17px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: start;
+                    padding-top: 14px;
+                    Outlined { text: Words.add-folder; clicked => { root.add-folder(); } }
+                }
+            }
+        }
+
+        // Scan line
+        Rectangle {
+            y: parent.height - 44px; height: 44px;
+            Rectangle { y: 0px; height: 1px; background: Theme.line; }
+            Text { x: Theme.edge; text: root.scan-line; color: Theme.soft; font-size: 14px; vertical-alignment: center; }
+        }
+
+        if root.panel == "about": SidePanel {
+            width: min(420px, parent.width);
+            x: parent.width - self.width;
+            title: Words.about;
+            close => { root.panel = ""; }
+            VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+                Text { text: Words.app-name; color: Theme.text; font-size: 18px; font-weight: 500; }
+                Text { text: Words.version + " " + root.version; color: Theme.soft; font-size: 14px; }
+                Text { text: Words.offline-line; color: Theme.soft; font-size: 14px; wrap: word-wrap; }
+                Rectangle { height: 10px; }
+                AboutSlint { }
+                Rectangle { height: 10px; }
+                Text { text: Words.included; color: Theme.text; font-size: 15px; font-weight: 500; }
+                Text { text: Words.libraries; color: Theme.soft; font-size: 13px; wrap: word-wrap; }
+            }
+        }
+        if root.panel == "settings": SidePanel {
+            width: min(420px, parent.width);
+            x: parent.width - self.width;
+            title: Words.settings;
+            close => { root.panel = ""; }
+            VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+                Text { text: Words.index-folder; color: Theme.text; font-size: 15px; font-weight: 500; }
+                Text { text: root.index-folder; color: Theme.soft; font-size: 14px; wrap: word-wrap; }
+                Text { text: Words.index-folder-line; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                if root.space-warning != "": Text { text: root.space-warning; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+                HorizontalLayout { alignment: start; Outlined { text: Words.change; clicked => { root.change-index-folder(); } } }
+                Rectangle { height: 18px; }
+                Text { text: Words.motion; color: Theme.text; font-size: 15px; font-weight: 500; }
+                HorizontalLayout {
+                    alignment: start;
+                    Outlined { text: root.motion ? Words.motion-on : Words.motion-off; clicked => { root.toggle-motion(); } }
+                }
+            }
+        }
+    }
+
+    lock := LockScreen {
+        visible: root.page == "lock";
+        first-run: root.first-run;
+        busy: root.lock-busy;
+        message: root.lock-message;
+        space-warning: root.space-warning;
+        unlock(p) => { root.unlock(p); }
+        create(a, b) => { root.create(a, b); }
+    }
+
+    init => { lock.focus(); }
+}

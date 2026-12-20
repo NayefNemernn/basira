@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mf-core", "crates/mf-speedtest"]
+members = ["crates/mf-core", "crates/mf-speedtest", "crates/mf-app"]
 
 [workspace.package]
 version = "0.1.0"

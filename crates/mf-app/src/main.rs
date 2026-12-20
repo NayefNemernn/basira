@@ -1,0 +1,262 @@
+//! Media Finder: the window.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use mf_app::lock::{check_new, Problem};
+use mf_app::settings::{space_warning, Settings};
+use mf_core::library::{Library, OpenError};
+use mf_core::worker::{Order, Worker};
+use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::time::Duration;
+
+slint::include_modules!();
+
+/// What the window keeps while it is open. It lives on the display thread only.
+struct State {
+    settings: Settings,
+    worker: Option<Worker>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State { settings: Settings::load(), worker: None });
+}
+
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+fn main() {
+    // Software drawing works on every PC, old ones included. MF_RENDERER can choose another.
+    let renderer = std::env::var("MF_RENDERER").unwrap_or_else(|_| "software".into());
+    let _ = slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderer).select();
+
+    let ui = match App::new() {
+        Ok(ui) => ui,
+        Err(e) => {
+            eprintln!("The window could not be opened: {e}");
+            std::process::exit(1);
+        }
+    };
+    with_state(|s| show_settings(&ui, &s.settings));
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+
+    ui.on_unlock({
+        let ui = ui.as_weak();
+        move |password| {
+            let Some(ui) = ui.upgrade() else { return };
+            let file = with_state(|s| s.settings.library_file());
+            open_off_screen(&ui, file, password.to_string(), false);
+        }
+    });
+    ui.on_create({
+        let ui = ui.as_weak();
+        move |password, repeat| {
+            let Some(ui) = ui.upgrade() else { return };
+            let words = ui.global::<Words>();
+            match check_new(&password, &repeat) {
+                Some(Problem::Different) => ui.set_lock_message(words.get_passwords_differ()),
+                Some(Problem::TooShort) => ui.set_lock_message(words.get_too_short()),
+                None => {
+                    let file = with_state(|s| s.settings.library_file());
+                    open_off_screen(&ui, file, password.to_string(), true);
+                }
+            }
+        }
+    });
+    ui.on_add_folder({
+        let ui = ui.as_weak();
+        move || {
+            pick_folder(ui.clone(), |ui, path| {
+                with_state(|s| {
+                    if let Some(w) = &s.worker {
+                        w.send(Order::AddRoot(path));
+                    }
+                });
+                ui.set_has_folders(true);
+            })
+        }
+    });
+    ui.on_change_index_folder({
+        let ui = ui.as_weak();
+        move || {
+            pick_folder(ui.clone(), |ui, path| {
+                with_state(|s| {
+                    s.settings.index_dir = path;
+                    let _ = s.settings.save();
+                    show_settings(&ui, &s.settings);
+                    // Another folder is another library: it needs its own password.
+                    s.worker = None;
+                });
+                lock(&ui);
+            })
+        }
+    });
+    ui.on_toggle_motion({
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            with_state(|s| {
+                s.settings.motion = !s.settings.motion;
+                let _ = s.settings.save();
+                ui.set_motion(s.settings.motion);
+            });
+        }
+    });
+    ui.on_lock_now({
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            with_state(|s| s.worker = None);
+            lock(&ui);
+        }
+    });
+
+    // The scan line, refreshed once a second.
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), {
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            let Some(p) = with_state(|s| s.worker.as_ref().map(Worker::progress)) else { return };
+            ui.set_has_folders(!p.roots.is_empty());
+            ui.set_scan_line(scan_line(&p).into());
+        }
+    });
+
+    dev_actions(&ui);
+    if let Err(e) = ui.run() {
+        eprintln!("The window stopped: {e}");
+    }
+    // The worker stops and finishes its current group of files before the app ends.
+    with_state(|s| s.worker = None);
+}
+
+fn show_settings(ui: &App, settings: &Settings) {
+    ui.set_first_run(!settings.library_file().exists());
+    ui.set_index_folder(settings.index_dir.display().to_string().into());
+    ui.set_space_warning(space_warning(&settings.index_dir).unwrap_or_default().into());
+    ui.set_motion(settings.motion);
+}
+
+fn lock(ui: &App) {
+    ui.set_panel("".into());
+    ui.set_lock_message("".into());
+    ui.set_scan_line("".into());
+    ui.set_page("lock".into());
+    ui.invoke_clear_lock();
+}
+
+/// Checks the password, or makes a new library, without holding up the window, then opens the
+/// library page.
+fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
+    ui.set_lock_busy(true);
+    ui.set_lock_message("".into());
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let opened = if create {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            Library::create(&file, &password).map(drop)
+        } else {
+            Library::open(&file, &password).map(drop)
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_lock_busy(false);
+            match opened {
+                Ok(()) => {
+                    with_state(|s| s.worker = Some(Worker::start(file, password)));
+                    ui.set_first_run(false);
+                    ui.set_scan_line("".into());
+                    ui.set_page("library".into());
+                }
+                Err(OpenError::WrongPassword) => {
+                    ui.set_lock_message(ui.global::<Words>().get_wrong_password());
+                    ui.invoke_clear_lock();
+                }
+                Err(OpenError::Missing) => ui.set_first_run(true),
+                Err(e) => ui.set_lock_message(e.to_string().into()),
+            }
+        });
+    });
+}
+
+/// Shows the system's folder dialog without holding up the window, then gives the chosen
+/// folder to `then` on the display thread.
+fn pick_folder(ui: slint::Weak<App>, then: fn(App, PathBuf)) {
+    std::thread::spawn(move || {
+        let picked = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder());
+        if let Some(folder) = picked {
+            let path = folder.path().to_path_buf();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui.upgrade() {
+                    then(ui, path);
+                }
+            });
+        }
+    });
+}
+
+/// The quiet line at the bottom of the library.
+fn scan_line(p: &mf_core::worker::Progress) -> String {
+    use mf_core::worker::Step;
+    if let Some(e) = &p.error {
+        return e.clone();
+    }
+    let checked = (p.checked_share(None) * 100.0).floor();
+    let offline = p.roots.iter().filter(|r| !r.online).count();
+    let drives = if offline > 0 { format!(" · {offline} drive not connected") } else { String::new() };
+    let paused = if p.paused { " · Paused" } else { "" };
+    let step = match p.step {
+        Step::Idle if p.total_photos == 0 => String::new(),
+        Step::Idle => format!("{} photos · Checked {checked}%", p.total_photos),
+        Step::Listing => format!("Listing files · {} found", p.listed),
+        Step::Dates => format!("Reading dates · {} done", p.dated),
+        Step::Previews => format!("Making previews · Checked {checked}% · {:.0} a second", p.per_second),
+    };
+    format!("{step}{drives}{paused}")
+}
+
+/// For checking the screens during development: MF_TRY_PASSWORD types a password and presses
+/// Open (or Create, twice the same), and MF_SNAPSHOT saves a picture of the window a moment
+/// later, then quits.
+fn dev_actions(ui: &App) {
+    let try_password = std::env::var("MF_TRY_PASSWORD").ok();
+    let snapshot = std::env::var_os("MF_SNAPSHOT").map(PathBuf::from);
+    let panel = std::env::var("MF_PANEL").ok();
+    if try_password.is_none() && snapshot.is_none() {
+        return;
+    }
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(300), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(p) = try_password {
+            if ui.get_first_run() {
+                ui.invoke_create(p.clone().into(), p.into());
+            } else {
+                ui.invoke_unlock(p.into());
+            }
+        }
+        let Some(path) = snapshot else { return };
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(1500), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(panel) = panel {
+                ui.set_panel(panel.into());
+            }
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(300), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if let Ok(shot) = ui.window().take_snapshot() {
+                    let _ = image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec())
+                        .map(|img| img.save(&path));
+                }
+                let _ = ui.hide();
+                let _ = slint::quit_event_loop();
+            });
+        });
+    });
+}

@@ -1,0 +1,172 @@
+import { Theme } from "theme.slint";
+import { Words } from "text.slint";
+
+// One password field with its own placeholder, in the mockup's thin frame.
+component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled: true;
+    callback accepted;
+    out property <bool> focused: input.has-focus;
+    forward-focus: input;
+    height: 46px;
+    background: Theme.field;
+    if input.text == "": Text {
+        x: 16px;
+        text: root.placeholder;
+        color: #6f6f6f;
+        font-size: 16px;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 16px;
+        width: parent.width - 32px;
+        input-type: InputType.password;
+        enabled: root.enabled;
+        color: Theme.text;
+        font-size: 16px;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.accepted(); }
+    }
+}
+
+export component LockScreen inherits Rectangle {
+    in property <bool> first-run;
+    in property <bool> busy;
+    in property <string> message;
+    in property <string> space-warning;
+    callback unlock(string);
+    callback create(string, string);
+
+    background: Theme.black;
+    forward-focus: first;
+
+    // The media cell drawing, very faint, behind everything.
+    Image {
+        source: @image-url("../../../assets/brand/cell.png");
+        width: min(root.height * 0.92, 980px);
+        height: self.width * 454 / 700;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        opacity: 0.055;
+    }
+
+    VerticalLayout {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        alignment: center;
+        spacing: 0px;
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../../../assets/brand/eagle.png");
+                width: 210px;
+                height: 210px * 114 / 520;
+                opacity: 0.85;
+            }
+        }
+        Rectangle { height: 30px; }
+        Text {
+            text: Words.unit-name;
+            horizontal-alignment: center;
+            color: Theme.bright;
+            font-size: 34px;
+            font-weight: 500;
+        }
+        Rectangle { height: 4px; }
+        Text {
+            text: Words.branch-name;
+            horizontal-alignment: center;
+            color: Theme.dim;
+            font-size: 17px;
+        }
+        Rectangle { height: 38px; }
+
+        HorizontalLayout {
+            alignment: center;
+            form := Rectangle {
+                width: min(340px, root.width * 0.86);
+                height: root.first-run ? 46px * 2 + 1px : 46px;
+                border-width: 1px;
+                border-color: first.focused || second.focused ? Theme.frame-focus : Theme.frame;
+
+                first := Field {
+                    x: 1px; y: 1px;
+                    width: parent.width - 2px - button.width;
+                    height: 44px;
+                    enabled: !root.busy;
+                    placeholder: root.first-run ? Words.create-password : Words.password;
+                    accepted => { root.submit(); }
+                }
+                if root.first-run: Rectangle {
+                    x: 1px; y: 46px; width: parent.width - 2px - button.width; height: 1px; background: Theme.frame;
+                }
+                second := Field {
+                    x: 1px; y: 47px;
+                    width: parent.width - 2px - button.width;
+                    height: 44px;
+                    visible: root.first-run;
+                    enabled: !root.busy;
+                    placeholder: Words.repeat-it;
+                    accepted => { root.submit(); }
+                }
+                button := Rectangle {
+                    x: parent.width - self.width - 1px; y: 1px;
+                    width: label.preferred-width + 36px;
+                    height: parent.height - 2px;
+                    background: go.has-hover && !root.busy ? #e6e6e6 : transparent;
+                    Rectangle { x: 0px; width: 1px; background: Theme.frame; }
+                    label := Text {
+                        text: root.busy ? Words.opening : root.first-run ? Words.create : Words.open;
+                        color: go.has-hover && !root.busy ? #000000 : Theme.bright;
+                        font-size: 15px;
+                    }
+                    go := TouchArea {
+                        mouse-cursor: root.busy ? MouseCursor.default : MouseCursor.pointer;
+                        clicked => { root.submit(); }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 18px; }
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                width: min(420px, root.width - 40px);
+                text: root.message != "" ? root.message : root.first-run ? Words.cannot-recover : "";
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                color: root.message != "" ? Theme.text : Theme.dim;
+                font-size: 14px;
+            }
+        }
+        if root.first-run && root.space-warning != "": HorizontalLayout {
+            alignment: center;
+            Text { text: root.space-warning; color: Theme.dim; font-size: 14px; }
+        }
+
+        Rectangle { height: 56px; }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 30px;
+            Image { source: @image-url("../../../assets/brand/branch.png"); height: 58px; width: 58px * 220 / 252; opacity: 0.36; }
+            Image { source: @image-url("../../../assets/brand/unit.png"); height: 58px; width: 58px * 220 / 223; opacity: 0.36; }
+        }
+    }
+
+    function submit() {
+        if root.busy { return; }
+        if root.first-run {
+            root.create(first.text, second.text);
+        } else {
+            root.unlock(first.text);
+        }
+    }
+
+    public function clear() {
+        first.text = "";
+        second.text = "";
+        first.focus();
+    }
+}

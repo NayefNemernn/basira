@@ -1,0 +1,37 @@
+[package]
+name = "mf-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "media-finder"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+mf-core = { path = "../mf-core" }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+rfd = "=0.18.0"
+pollster = "=1.0.3"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[features]
+default = ["skia"]
+# Skia has no ready-made build for the open-source Windows tools.
+skia = ["slint/renderer-skia"]
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.192"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
