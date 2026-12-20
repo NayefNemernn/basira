@@ -19,7 +19,8 @@ const OPENED: usize = 20_000;
 const ROW: f64 = 153.0;
 const ROWS_TOP: f64 = 533.0;
 const BOTTOM: f32 = 118.0;
-const KEEP: usize = 300;
+/// Previews held in memory. A full screen shows about 50.
+const KEEP: usize = 100;
 const COVER: usize = usize::MAX;
 
 type Pixels = SharedPixelBuffer<Rgb8Pixel>;
@@ -234,7 +235,8 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
     ));
     let timer = Timer::default();
     let (log2, frames2) = (log.clone(), frames.clone());
-    let (mut last, mut last_draw, mut first) = (Instant::now(), Instant::now(), None);
+    let (mut last, mut last_draw, mut smooth_since) = (Instant::now(), Instant::now(), Instant::now());
+    let mut first = None;
     let (mut scroll, mut opened, mut down, mut scan, mut jumps, mut phase) = (0.0f64, false, true, 0u64, 0u32, 0);
     let mut frames_at_start = 0;
     let fps = Rc::new(RefCell::new(0.0));
@@ -242,12 +244,19 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
     timer.start(TimerMode::Repeated, Duration::from_millis(5), move || {
         let now = Instant::now();
         let mut log = log2.borrow_mut();
-        // The first tick comes after the window has been drawn once.
-        let began = *first.get_or_insert_with(|| {
-            log.ready = Some(start.elapsed());
+        // Ready means it has run smoothly for 0.2 s, so every delay while opening counts as opening.
+        if first.is_none() {
+            if now - last > Duration::from_millis(30) {
+                smooth_since = now;
+            }
             last = now;
-            now
-        });
+            show.draw(false, 0.0);
+            if now - smooth_since < Duration::from_millis(200) && start.elapsed() < Duration::from_secs(20) {
+                return;
+            }
+            log.ready = Some(smooth_since - start);
+        }
+        let began = *first.get_or_insert(now);
         let t = (now - began).as_secs_f64();
         log.pauses.push((t, now - last));
         last = now;
@@ -334,9 +343,18 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
     report.add(measure("Longest pause, jumping on the timeline", longest(34.0, 41.0), "ms", Some(50.0)));
     let over = log.pauses.iter().filter(|(t, d)| *t < 41.0 && ms(*d) > 50.0).count();
     report.add(measure("Pauses over 50 ms", over as f64, "in 41 s", None));
-    if counted {
+    if counted && frames.load(Ordering::Relaxed) > 0 {
         report.add(measure("Pictures drawn while scrolling", *fps.borrow(), "per second", None));
+        if *fps.borrow() < 5.0 {
+            report.problems.push("The window was hidden or hardly drawn, so the screen results do not count".into());
+        }
+    } else {
+        report.fact("Pictures drawn", "this drawing method does not report it");
     }
+    let mut worst: Vec<_> = log.pauses.iter().filter(|(t, _)| *t < 41.0).collect();
+    worst.sort_by_key(|(_, d)| std::cmp::Reverse(*d));
+    let worst: Vec<_> = worst.iter().take(6).map(|(t, d)| format!("{:.0} ms at {t:.1} s", ms(*d))).collect();
+    report.fact("Worst pauses", worst.join(", "));
     report.add(measure("Most memory used", peak.load(Ordering::Relaxed) as f64 / 1e6, "MB", Some(300.0)));
     report.fact("Screen picture", log.picture.clone().unwrap_or("missing".into()));
     Ok(())
