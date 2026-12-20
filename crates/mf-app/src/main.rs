@@ -154,6 +154,22 @@ fn main() {
         let ui = ui.as_weak();
         move |at| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.jump(ui, at)) }
     });
+    ui.on_search_changed({
+        let ui = ui.as_weak();
+        move |text| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.search_changed(ui, &text)) }
+    });
+    ui.on_kind_chosen({
+        let ui = ui.as_weak();
+        move |k| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.kind_chosen(ui, k)) }
+    });
+    ui.on_folder_first(|i| {
+        with_state(|s| {
+            let place = s.view.as_ref().and_then(|v| v.row_place(i.max(0) as usize));
+            if let (Some((root, folder)), Some(w)) = (place, &s.worker) {
+                w.send(Order::FolderFirst(root, folder));
+            }
+        })
+    });
     ui.on_pause({
         let ui = ui.as_weak();
         move || {
@@ -232,7 +248,8 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                 Ok(lib) => {
                     let threads = if std::thread::available_parallelism().map_or(1, |n| n.get()) <= 2 { 1 } else { 2 };
                     let cache = PreviewCache::new(file.clone(), password.clone(), threads);
-                    let view = View::new(&ui, lib, cache);
+                    let searcher = mf_app::search_view::Searcher::start(file.clone(), password.clone());
+                    let view = View::new(&ui, lib, cache, searcher);
                     with_state(|s| {
                         s.worker = Some(Worker::start(file, password));
                         s.view = Some(view);
@@ -326,6 +343,10 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
             "open-tile" => ui.invoke_open_tile(number as i32),
             "scroll" => ui.invoke_scrolled(number),
             "panel" => ui.set_panel(arg.into()),
+            "type" => {
+                ui.set_search_text(arg.into());
+                ui.invoke_search_changed(arg.into());
+            }
             "back" => ui.invoke_back(),
             "snap" => {
                 if let Ok(shot) = ui.window().take_snapshot() {

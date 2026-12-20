@@ -2,6 +2,9 @@
 
 use crate::{App, Fact, RowItem, TileItem, YearMark};
 use mf_app::preview_cache::PreviewCache;
+use mf_app::search_view::{SearchRequest, SearchResult, Searcher};
+use mf_core::library::KindFilter;
+use std::time::{Duration, Instant};
 use mf_core::dates::civil;
 use mf_core::grid::Grid;
 use mf_core::library::{DateSource, FileRow, Kind, Library, State};
@@ -16,6 +19,9 @@ const COVER: f64 = 446.0;
 const ROWS_TOP: f64 = 470.0;
 const ROW: f64 = 153.0;
 const END: f64 = 150.0;
+const SEARCH_TOP: f64 = 84.0;
+/// Results appear this long after the last key press.
+const SEARCH_DELAY: Duration = Duration::from_millis(150);
 const TILE_H: f32 = 112.0;
 const EDGE: f32 = 36.0;
 const GROUP_TOP: f32 = 136.0;
@@ -167,10 +173,31 @@ pub struct View {
     month_model: Rc<VecModel<f32>>,
     year_model: Rc<VecModel<YearMark>>,
     system: Option<sysinfo::System>,
+    searcher: Searcher,
+    search_text: String,
+    search_kind: i32,
+    ask_at: Option<Instant>,
+    found: Option<(SearchRequest, SearchResult)>,
+    search_scroll: f64,
+    search_model: Rc<VecModel<RowItem>>,
+    scanning: bool,
+    checked: f32,
+}
+
+fn kind_filter(i: i32) -> KindFilter {
+    match i {
+        1 => KindFilter::Only(Kind::Photo),
+        2 => KindFilter::Only(Kind::Video),
+        3 => KindFilter::Only(Kind::Document),
+        4 => KindFilter::Only(Kind::Other),
+        _ => KindFilter::All,
+    }
 }
 
 impl View {
-    pub fn new(ui: &App, lib: Library, cache: PreviewCache) -> View {
+    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher) -> View {
+        let search_model = Rc::new(VecModel::default());
+        ui.set_search_rows(ModelRc::from(search_model.clone()));
         let row_model = Rc::new(VecModel::default());
         let tile_model = Rc::new(VecModel::default());
         let month_model = Rc::new(VecModel::default());
@@ -196,6 +223,15 @@ impl View {
             month_model,
             year_model,
             system: sysinfo::System::new().ok(),
+            searcher,
+            search_text: String::new(),
+            search_kind: 0,
+            ask_at: None,
+            found: None,
+            search_scroll: 0.0,
+            search_model,
+            scanning: false,
+            checked: 1.0,
         };
         view.reload(ui);
         view
@@ -267,6 +303,11 @@ impl View {
                 let most = (self.library_height() - view_h).max(0.0);
                 self.scroll = (self.scroll + by as f64).clamp(0.0, most);
             }
+            "search" => {
+                let rows = self.found.as_ref().map_or(0, |f| f.1.rows.len());
+                let most = (SEARCH_TOP + rows as f64 * ROW + END - view_h).max(0.0);
+                self.search_scroll = (self.search_scroll + by as f64).clamp(0.0, most);
+            }
             "group" => {
                 let width = ui.get_page_width() - 2.0 * EDGE;
                 if let Some(g) = &mut self.group {
@@ -280,7 +321,12 @@ impl View {
     }
 
     pub fn open_row(&mut self, ui: &App, i: usize) {
-        let Some(row) = self.row(i) else { return };
+        let row = if ui.get_page() == "search" {
+            self.found.as_ref().and_then(|f| f.1.rows.get(i).cloned())
+        } else {
+            self.row(i)
+        };
+        let Some(row) = row else { return };
         ui.set_group_title(row.title.clone().into());
         ui.set_group_sub(format!("{} · {}", date_span(row.first, row.last), counts(&row)).into());
         self.group = Some(Group { count: total(&row) as usize, row, files: HashMap::new(), scroll: 0.0 });
@@ -307,6 +353,10 @@ impl View {
     pub fn back(&mut self, ui: &App) {
         match ui.get_page().as_str() {
             "photo" => ui.set_page("group".into()),
+            "group" if self.found.is_some() && !self.search_text.trim().is_empty() => {
+                self.group = None;
+                ui.set_page("search".into());
+            }
             _ => {
                 self.group = None;
                 ui.set_page("library".into());
@@ -350,11 +400,26 @@ impl View {
 
     /// Takes in previews that arrived and draws again if anything changed. Called often.
     pub fn tick(&mut self, ui: &App) {
+        if self.ask_at.is_some_and(|t| Instant::now() >= t) {
+            self.ask_at = None;
+            self.searcher.ask(SearchRequest { text: self.search_text.clone(), kind: kind_filter(self.search_kind) });
+        }
+        if let Some((req, result)) = self.searcher.answer() {
+            if req.text == self.search_text && !self.search_text.trim().is_empty() {
+                self.found = Some((req, result));
+                self.search_scroll = 0.0;
+                self.version += 1;
+                if matches!(ui.get_page().as_str(), "library" | "search") {
+                    ui.set_page("search".into());
+                }
+            }
+        }
         let arrived = self.cache.collect();
         let page = ui.get_page();
         let scroll = match page.as_str() {
             "group" => self.group.as_ref().map_or(0.0, |g| g.scroll),
             "photo" => self.photo.unwrap_or(0) as f64,
+            "search" => self.search_scroll,
             _ => self.scroll,
         };
         let now = (page, scroll as i64, 0, ui.get_page_width() as u32, ui.get_page_height() as u32, self.version);
@@ -370,6 +435,17 @@ impl View {
             self.reload(ui);
         }
         ui.set_has_folders(!p.roots.is_empty());
+        let scanning = p.step != Step::Idle;
+        let checked = p.checked_share(None);
+        if (scanning, (checked * 100.0) as i32) != (self.scanning, (self.checked * 100.0) as i32) {
+            self.version += 1;
+        }
+        self.scanning = scanning;
+        self.checked = checked;
+        // New files may match: search again once the scan saved more.
+        if p.changed != self.last_changed && !self.search_text.trim().is_empty() && self.ask_at.is_none() {
+            self.ask_at = Some(Instant::now());
+        }
         ui.set_paused(p.paused);
         ui.set_scanning(p.step != Step::Idle);
         ui.set_scan_line(scan_line(p).into());
@@ -396,11 +472,13 @@ impl View {
             "library" => self.draw_library(ui, w, h, &px),
             "group" => self.draw_group(w, h, &px),
             "photo" => self.draw_photo(ui, &px),
+            "search" => self.draw_search(ui, w, h, &px),
             _ => {}
         }
         let scroll = match page.as_str() {
             "group" => self.group.as_ref().map_or(0.0, |g| g.scroll),
             "photo" => self.photo.unwrap_or(0) as f64,
+            "search" => self.search_scroll,
             _ => self.scroll,
         };
         self.drawn = Some((page, scroll as i64, 0, w as u32, h as u32, self.version));
@@ -425,39 +503,12 @@ impl View {
             }
             None => ui.set_has_cover(false),
         }
-        let strip_x = if w < 820.0 { 16.0 } else { 332.0 };
-        let tile_w = (w - strip_x) / 6.0 - 3.0;
         let first = (((scroll - ROWS_TOP) / ROW).floor().max(0.0) as usize).min(self.row_count);
         let last = (((scroll + h as f64 - ROWS_TOP) / ROW).ceil().max(0.0) as usize).min(self.row_count);
         let mut items = Vec::new();
         for i in first..last {
             let Some(row) = self.row(i) else { continue };
-            let mut pictures: Vec<Image> = row
-                .preview_keys
-                .iter()
-                .map(|k| self.cache.get(*k, px(tile_w), px(TILE_H)).unwrap_or_default())
-                .collect();
-            pictures.resize(5, Image::default());
-            let shown = row.preview_keys.len() as u64;
-            let more = total(&row).saturating_sub(shown);
-            let mut clue = if row.folder.is_empty() { "Top folder".to_string() } else { row.folder.clone() };
-            if row.uncertain_dates {
-                clue.push_str(" · some dates uncertain");
-            }
-            items.push(RowItem {
-                index: i as i32,
-                y: (ROWS_TOP + i as f64 * ROW - scroll) as f32,
-                title: row.title.clone().into(),
-                sub: format!("{} · {}", date_span(row.first, row.last), plural(total(&row), "file", "files")).into(),
-                clue: clue.into(),
-                more: if more > 0 { format!("+{}", count_text(more)).into() } else { "Open".into() },
-                p0: pictures[0].clone(),
-                p1: pictures[1].clone(),
-                p2: pictures[2].clone(),
-                p3: pictures[3].clone(),
-                p4: pictures[4].clone(),
-                shown: shown as i32,
-            });
+            items.push(self.strip(i, &row, ROWS_TOP + i as f64 * ROW - scroll, w, px));
         }
         update(&self.row_model, items);
         ui.set_end_y((ROWS_TOP + self.row_count as f64 * ROW - scroll) as f32);
@@ -473,6 +524,89 @@ impl View {
         } else {
             ui.set_place("".into());
         }
+    }
+
+    pub fn search_changed(&mut self, ui: &App, text: &str) {
+        self.search_text = text.to_string();
+        if text.trim().is_empty() {
+            self.ask_at = None;
+            self.found = None;
+            if ui.get_page() == "search" {
+                ui.set_page("library".into());
+            }
+        } else {
+            self.ask_at = Some(Instant::now() + SEARCH_DELAY);
+        }
+        self.draw(ui);
+    }
+
+    pub fn kind_chosen(&mut self, ui: &App, kind: i32) {
+        self.search_kind = kind;
+        ui.set_search_kind(kind);
+        self.ask_at = Some(Instant::now());
+        self.draw(ui);
+    }
+
+    /// The added location and folder of a search result's row, for "Search this folder first".
+    pub fn row_place(&self, i: usize) -> Option<(i64, String)> {
+        let row = self.found.as_ref()?.1.rows.get(i)?;
+        Some((row.root, row.folder.clone()))
+    }
+
+    fn strip(&mut self, i: usize, row: &ClosedRow, y: f64, w: f32, px: &dyn Fn(f32) -> u32) -> RowItem {
+        let strip_x = if w < 820.0 { 16.0 } else { 332.0 };
+        let tile_w = (w - strip_x) / 6.0 - 3.0;
+        let mut pictures: Vec<Image> =
+            row.preview_keys.iter().map(|k| self.cache.get(*k, px(tile_w), px(TILE_H)).unwrap_or_default()).collect();
+        pictures.resize(5, Image::default());
+        let shown = row.preview_keys.len() as u64;
+        let more = total(row).saturating_sub(shown);
+        let mut clue = if row.folder.is_empty() { "Top folder".to_string() } else { row.folder.clone() };
+        if row.uncertain_dates {
+            clue.push_str(" · some dates uncertain");
+        }
+        RowItem {
+            index: i as i32,
+            y: y as f32,
+            title: row.title.clone().into(),
+            sub: format!("{} · {}", date_span(row.first, row.last), plural(total(row), "file", "files")).into(),
+            clue: clue.into(),
+            more: if more > 0 { format!("+{}", count_text(more)).into() } else { "Open".into() },
+            p0: pictures[0].clone(),
+            p1: pictures[1].clone(),
+            p2: pictures[2].clone(),
+            p3: pictures[3].clone(),
+            p4: pictures[4].clone(),
+            shown: shown as i32,
+        }
+    }
+
+    fn draw_search(&mut self, ui: &App, w: f32, h: f32, px: &dyn Fn(f32) -> u32) {
+        let Some((_, result)) = self.found.clone() else { return };
+        let checked = if self.scanning {
+            format!(" · Checked {:.0}% of your folders", (self.checked * 100.0).floor())
+        } else {
+            String::new()
+        };
+        let found = if result.truncated {
+            format!("The newest {} files found", count_text(result.total as u64))
+        } else {
+            plural(result.total as u64, "file found", "files found")
+        };
+        ui.set_search_header(format!("{found}{checked}").into());
+        let empty = match (result.total, self.scanning) {
+            (0, true) => "No files named like this yet. Checking continues.",
+            (0, false) => "No files named like this yet.",
+            _ => "",
+        };
+        ui.set_search_empty(empty.into());
+        let scroll = self.search_scroll;
+        let first = (((scroll - SEARCH_TOP) / ROW).floor().max(0.0) as usize).min(result.rows.len());
+        let last = (((scroll + h as f64 - SEARCH_TOP) / ROW).ceil().max(0.0) as usize).min(result.rows.len());
+        let items: Vec<RowItem> = (first..last)
+            .map(|i| self.strip(i, &result.rows[i], SEARCH_TOP + i as f64 * ROW - scroll, w, px))
+            .collect();
+        update(&self.search_model, items);
     }
 
     fn draw_group(&mut self, w: f32, h: f32, px: &dyn Fn(f32) -> u32) {

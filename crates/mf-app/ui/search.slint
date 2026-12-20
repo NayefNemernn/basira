@@ -1,0 +1,66 @@
+import { Theme, Link } from "theme.slint";
+import { Words } from "text.slint";
+import { RowItem, Sizes } from "library.slint";
+
+export component SearchPage inherits Rectangle {
+    in property <string> header;
+    in property <string> empty;
+    in property <int> kind;
+    in property <bool> scanning;
+    in property <[RowItem]> rows;
+    callback scrolled(length);
+    callback open-row(int);
+    callback kind-chosen(int);
+    callback folder-first(int);
+
+    clip: true;
+    private property <length> strip-x: root.width < 820px ? 16px : 332px;
+    private property <length> cell: (root.width - strip-x) / 6;
+
+    TouchArea { scroll-event(e) => { root.scrolled(-e.delta-y); accept } }
+
+    for row in root.rows: Rectangle {
+        y: row.y; height: Sizes.row;
+        Rectangle { y: 0px; height: 1px; background: Theme.line; }
+        if root.width >= 820px: Text { x: Theme.edge; y: 30px; width: 270px; text: row.title; color: #eeeeee; font-size: 21px; font-weight: 500; overflow: elide; }
+        if root.width >= 820px: Text { x: Theme.edge; y: 62px; width: 270px; text: row.sub; color: Theme.soft; font-size: 14px; overflow: elide; }
+        if root.width >= 820px: Text { x: Theme.edge; y: 84px; width: 270px; text: row.clue; color: Theme.dim; font-size: 13px; overflow: elide; }
+        for picture[i] in [row.p0, row.p1, row.p2, row.p3, row.p4]: Rectangle {
+            x: root.strip-x + i * root.cell; y: 20px; width: root.cell - 3px; height: Sizes.strip-tile-h;
+            background: i < row.shown ? #161616 : #0a0a0a; clip: true;
+            Image { source: picture; width: 100%; height: 100%; image-fit: ImageFit.cover; }
+        }
+        Rectangle {
+            x: root.strip-x + 5 * root.cell; y: 20px; width: root.cell - 3px; height: Sizes.strip-tile-h;
+            background: open.has-hover ? #1c1c1c : #0d0d0d;
+            Text { text: row.more; color: #cfcfcf; font-size: 17px; font-weight: 500; }
+        }
+        open := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open-row(row.index); } }
+        if root.scanning && root.width >= 820px: Link {
+            x: Theme.edge; y: 108px; width: self.min-width;
+            text: Words.folder-first;
+            clicked => { root.folder-first(row.index); }
+        }
+    }
+
+    // Header: kind choices and how much has been checked. Drawn over the rows.
+    Rectangle {
+        y: 0px; height: 84px; background: Theme.black;
+        HorizontalLayout {
+            x: Theme.edge; y: 10px; height: 32px;
+            spacing: 24px;
+            alignment: start;
+            for name[i] in [Words.kind-all, Words.kind-photos, Words.kind-videos, Words.kind-documents, Words.kind-other]: Link {
+                text: name;
+                current: root.kind == i;
+                clicked => { root.kind-chosen(i); }
+            }
+        }
+        Text { x: Theme.edge; y: 50px; text: root.header; color: Theme.soft; font-size: 14px; }
+    }
+
+    if root.empty != "": Text {
+        x: Theme.edge; y: 130px; width: root.width - 2 * Theme.edge;
+        text: root.empty; color: Theme.text; font-size: 22px; wrap: word-wrap;
+    }
+}

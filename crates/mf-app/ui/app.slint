@@ -6,6 +6,7 @@ import { LibraryPage, RowItem, Sizes } from "library.slint";
 import { GroupPage, TileItem } from "group.slint";
 import { PhotoPage, Fact } from "photo.slint";
 import { BottomBar, YearMark } from "scanline.slint";
+import { SearchPage } from "search.slint";
 
 export { Words, Sizes, RowItem, TileItem, Fact, YearMark }
 
@@ -81,6 +82,16 @@ export component App inherits Window {
     callback step(int);
     callback pause();
     callback jump(float);
+    callback search-changed(string);
+    callback kind-chosen(int);
+    callback folder-first(int);
+
+    // Search page
+    in property <string> search-header;
+    in property <string> search-empty;
+    in property <int> search-kind;
+    in property <[RowItem]> search-rows;
+    in-out property <string> search-text;
 
     callback unlock(string);
     callback create(string, string);
@@ -105,7 +116,23 @@ export component App inherits Window {
                     y: (72px - self.height) / 2;
                     opacity: 0.72;
                 }
-                Link { y: 20px; text: Words.library; current: root.page == "library"; clicked => { root.page = "library"; } }
+                Link { y: 20px; text: Words.library; current: root.page == "library"; clicked => { root.search-text = ""; root.search-changed(""); root.page = "library"; } }
+            }
+            // The search box from the mockup.
+            Rectangle {
+                x: 200px + 78px; y: 16px; height: 40px;
+                width: min(380px, root.width - 278px - 560px);
+                visible: self.width > 160px;
+                border-width: 1px;
+                border-color: search-box.has-focus ? #bbbbbb : #555555;
+                background: #050505;
+                if search-box.text == "": Text { x: 16px; text: Words.search-hint; color: #7a7a7a; font-size: 15px; vertical-alignment: center; overflow: elide; width: parent.width - 32px; }
+                search-box := TextInput {
+                    x: 16px; width: parent.width - 32px;
+                    text <=> root.search-text;
+                    color: Theme.text; font-size: 15px; vertical-alignment: center; single-line: true;
+                    edited => { root.search-changed(self.text); }
+                }
             }
             HorizontalLayout {
                 padding-right: Theme.edge;
@@ -132,6 +159,17 @@ export component App inherits Window {
                 end-y: root.end-y;
                 scrolled(d) => { root.scrolled(d); }
                 open-row(i) => { root.open-row(i); }
+            }
+            if root.page == "search": SearchPage {
+                header: root.search-header;
+                empty: root.search-empty;
+                kind: root.search-kind;
+                scanning: root.scanning;
+                rows: root.search-rows;
+                scrolled(d) => { root.scrolled(d); }
+                open-row(i) => { root.open-row(i); }
+                kind-chosen(i) => { root.kind-chosen(i); }
+                folder-first(i) => { root.folder-first(i); }
             }
             if root.page == "group": GroupPage {
                 title: root.group-title;
