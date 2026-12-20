@@ -83,3 +83,12 @@ fn older_files_added_later_stay_in_order() {
     assert_eq!(names(l.search("img", 3)), ["img new", "img middle", "img old"]);
     assert_eq!(names(l.between(0, 250, 9)), ["img middle", "img old", "img oldest"]);
 }
+#[test]
+fn removed_files_are_not_found() {
+    let (mut l, _d) = lib_with(&[("radio one", 1), ("radio two", 2)]);
+    let gone = l.search("two", 1).unwrap()[0].id;
+    l.remove(gone).unwrap();
+    assert_eq!(names(l.search("radio", 9)), ["radio one"]);
+    l.insert_all([rec("radio two", 2, "")].into_iter()).unwrap();
+    assert_eq!(names(l.search("radio", 9)), ["radio two", "radio one"]);
+}

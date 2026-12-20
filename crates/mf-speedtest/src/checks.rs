@@ -57,7 +57,8 @@ pub fn search(data: &Path, report: &mut Report) -> Outcome {
     })?);
     let faces = fake::faces(FACES);
     add("Search 1 million faces, slowest of 200", slowest(200, |_| {
-        found += faces.search(&fake::face(&mut r), 100, threads()).len();
+        // No lower limit, so every search does the full work and returns 100.
+        found += faces.search(&fake::face(&mut r), 100, threads(), -1.0).len();
         Ok(())
     })?);
     if found < 30_000 {
@@ -98,7 +99,7 @@ pub fn ai(home: &Path, data: &Path, report: &mut Report) -> Outcome {
     let before = Instant::now();
     let print = engine.embed(&planes(&resize(&small, 112, 112, FilterType::Triangle)))?;
     let embed = before.elapsed();
-    if faces.search(&print, 100, threads()).len() != 100 {
+    if faces.search(&print, 100, threads(), -1.0).len() != 100 {
         return Err("The uploaded photo search returned nothing".into());
     }
     report.add(measure("Search with an uploaded 12 MP photo", ms(start.elapsed()), "ms", Some(2000.0)));

@@ -21,6 +21,8 @@ The slowed-down machine is Linux with 2 cores limited to 17% each (the 2013 lapt
 
 Full reports are in this folder, named by machine, drawing method and processor share.
 
+**About the slowed-down numbers:** they were measured before the final review. There, the test made its million fake faces while the window was opening, using up the small processor share. The real app reads them from disk instead. That is fixed now, and the Mac's opening time fell from 1.5–2 s to 0.8–1.1 s. The slowed-down figures above are therefore a little too high, but the outcome does not change. The Windows copy has the fix.
+
 ## Chosen parts
 
 - **Drawing:** Slint's own software renderer. It needs no graphics card, uses the least memory, opened fastest when slowed, and draws joined Arabic correctly (see `screen-limited-software-1700.png`). FemtoVG is second: 57 pictures per second on the Mac. Skia was slowest when slowed, and on Windows it needs Microsoft's build tools, which need their licence accepted.

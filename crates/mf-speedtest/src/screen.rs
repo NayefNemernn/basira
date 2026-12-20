@@ -4,11 +4,12 @@ use crate::checks::PREVIEWS;
 use crate::{fake, measure, ms, report::Report, Outcome, FACES};
 use mf_core::grid::Grid;
 use slint::{ComponentHandle, Image, LogicalSize, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -196,20 +197,40 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
     ui.set_months(ModelRc::from(Rc::new(VecModel::from(months))));
     ui.set_mark(Image::load_from_path(&home.join("assets/brand/eagle.png")).unwrap_or_default());
 
-    let frames = Arc::new(AtomicUsize::new(0));
-    let count = frames.clone();
-    let counted = ui.window().set_rendering_notifier(move |state, _| {
-        if matches!(state, slint::RenderingState::AfterRendering) {
-            count.fetch_add(1, Ordering::Relaxed);
-        }
-    }).is_ok();
+    // Pictures drawn. Only some drawing methods report this.
+    let frames = Rc::new(Cell::new(0usize));
+    let counted = {
+        let frames = frames.clone();
+        ui.window().set_rendering_notifier(move |state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering) {
+                frames.set(frames.get() + 1);
+            }
+        }).is_ok()
+    };
+    // Every method gets the first draw event and being covered or minimised from the window itself.
+    let (drawn, hidden) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+    {
+        let (drawn, hidden) = (drawn.clone(), hidden.clone());
+        ui.window().on_winit_window_event(move |_, event| {
+            match event {
+                WindowEvent::RedrawRequested => drawn.set(true),
+                WindowEvent::Occluded(true) => hidden.set(true),
+                _ => {}
+            }
+            EventResult::Propagate
+        });
+    }
+    // Made before the window opens, and not counted in opening time: the real app reads them
+    // from disk, which takes little processor time.
+    let making = Instant::now();
+    let faces = fake::faces(FACES);
+    let making_faces = making.elapsed();
 
     // Everything the real app keeps in memory, loaded behind the open window.
     let (peak, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
     let background = {
         let (peak, stop) = (peak.clone(), stop.clone());
         std::thread::spawn(move || {
-            let faces = fake::faces(FACES);
             let codes: Vec<u8> = (0..24_000_000u32).map(|i| i as u8).collect();
             let me = sysinfo::get_current_pid().expect("own process id");
             let mut system = sysinfo::System::new().expect("this computer's details");
@@ -234,7 +255,7 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
         std::env::var("MF_LABEL").unwrap_or(std::env::consts::OS.into())
     ));
     let timer = Timer::default();
-    let (log2, frames2) = (log.clone(), frames.clone());
+    let (log2, frames2, drawn2, hidden2) = (log.clone(), frames.clone(), drawn.clone(), hidden.clone());
     let (mut last, mut last_draw, mut smooth_since) = (Instant::now(), Instant::now(), Instant::now());
     let mut first = None;
     let (mut scroll, mut opened, mut down, mut scan, mut jumps, mut phase) = (0.0f64, false, true, 0u64, 0u32, 0);
@@ -246,7 +267,7 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
         let mut log = log2.borrow_mut();
         // Ready means it has run smoothly for 0.2 s, so every delay while opening counts as opening.
         if first.is_none() {
-            if now - last > Duration::from_millis(30) {
+            if now - last > Duration::from_millis(30) || !drawn2.get() {
                 smooth_since = now;
             }
             last = now;
@@ -254,10 +275,14 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
             if now - smooth_since < Duration::from_millis(200) && start.elapsed() < Duration::from_secs(20) {
                 return;
             }
-            log.ready = Some(smooth_since - start);
+            log.ready = Some(smooth_since - start - making_faces);
         }
         let began = *first.get_or_insert(now);
         let t = (now - began).as_secs_f64();
+        // Only while measuring: the test closes its own window at the end.
+        if t < 41.0 && show.ui.window().with_winit_window(|w| w.is_minimized() == Some(true) || w.is_visible() == Some(false)) == Some(true) {
+            hidden2.set(true);
+        }
         log.pauses.push((t, now - last));
         last = now;
         if t as u64 != scan {
@@ -281,7 +306,7 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
             ..1.0 => {}
             ..16.0 => {
                 if phase == 0 {
-                    (phase, frames_at_start) = (1, frames2.load(Ordering::Relaxed));
+                    (phase, frames_at_start) = (1, frames2.get());
                 }
                 glide(&mut scroll, &mut down, ROWS_TOP + EVENTS as f64 * ROW - 600.0, 6_000.0)
             }
@@ -294,7 +319,7 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
             ..34.0 => {
                 if phase == 1 {
                     phase = 2;
-                    *fps2.borrow_mut() = (frames2.load(Ordering::Relaxed) - frames_at_start) as f64 / 30.0;
+                    *fps2.borrow_mut() = (frames2.get() - frames_at_start) as f64 / 30.0;
                 }
                 let k = ((t - 31.0) / 3.0 * std::f64::consts::TAU).cos() as f32;
                 show.ui.window().set_size(LogicalSize::new(990.0 + 290.0 * k, 800.0));
@@ -343,13 +368,13 @@ pub fn run(home: &Path, data: &Path, start: Instant, report: &mut Report) -> Out
     report.add(measure("Longest pause, jumping on the timeline", longest(34.0, 41.0), "ms", Some(50.0)));
     let over = log.pauses.iter().filter(|(t, d)| *t < 41.0 && ms(*d) > 50.0).count();
     report.add(measure("Pauses over 50 ms", over as f64, "in 41 s", None));
-    if counted && frames.load(Ordering::Relaxed) > 0 {
+    if counted {
         report.add(measure("Pictures drawn while scrolling", *fps.borrow(), "per second", None));
-        if *fps.borrow() < 5.0 {
-            report.problems.push("The window was hidden or hardly drawn, so the screen results do not count".into());
-        }
     } else {
         report.fact("Pictures drawn", "this drawing method does not report it");
+    }
+    if hidden.get() || !drawn.get() || (counted && *fps.borrow() < 5.0) {
+        report.problems.push("The window was hidden, minimised or hardly drawn, so the screen results do not count".into());
     }
     let mut worst: Vec<_> = log.pauses.iter().filter(|(t, _)| *t < 41.0).collect();
     worst.sort_by_key(|(_, d)| std::cmp::Reverse(*d));

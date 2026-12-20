@@ -2,6 +2,9 @@
 
 pub const DIM: usize = 128;
 
+/// SFace's published score above which two faces are the same person.
+pub const SAME_PERSON: f32 = 0.363;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaceHit {
     pub face: u32,
@@ -59,7 +62,8 @@ impl FaceIndex {
         Some(id)
     }
 
-    pub fn search(&self, v: &[f32; DIM], k: usize, threads: usize) -> Vec<FaceHit> {
+    /// The `k` best faces scoring at least `min_score`, best first.
+    pub fn search(&self, v: &[f32; DIM], k: usize, threads: usize, min_score: f32) -> Vec<FaceHit> {
         let (n, k) = (self.len(), k.min(self.len()));
         let Some(q) = pack(v).filter(|_| k > 0) else { return Vec::new() };
         let per_thread = n.div_ceil(threads.max(1));
@@ -76,6 +80,7 @@ impl FaceIndex {
         best.truncate(k);
         best.into_iter()
             .map(|(dot, face)| FaceHit { face, score: (dot as f32 / (127.0 * 127.0)).clamp(-1.0, 1.0) })
+            .filter(|hit| hit.score >= min_score)
             .collect()
     }
 

@@ -85,7 +85,7 @@ impl Library {
                  id INTEGER PRIMARY KEY, name TEXT NOT NULL, folder TEXT NOT NULL,
                  kind INTEGER NOT NULL, taken_at INTEGER NOT NULL, size INTEGER NOT NULL);
              CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
-                 name, folder, text, content = '', prefix = '1 2 3',
+                 name, folder, text, content = '', contentless_delete = 1, prefix = '1 2 3',
                  tokenize = 'unicode61 remove_diacritics 2');",
         )?;
         Ok(Library { db })
@@ -147,6 +147,14 @@ impl Library {
             )?
             .query_map(params![first_id(from), first_id(to), limit as i64], hit)?
             .collect()
+    }
+
+    /// Removes a file from the library and from search.
+    pub fn remove(&mut self, id: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM words WHERE rowid = ?", [id])?;
+        tx.execute("DELETE FROM files WHERE id = ?", [id])?;
+        tx.commit()
     }
 
     pub fn count(&self) -> Result<u64> {
