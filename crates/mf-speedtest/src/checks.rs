@@ -1,0 +1,122 @@
+//! Tests without a window: making the library, searching it, and running the AI.
+
+use crate::{fake, measure, ms, report::Report, threads, Outcome, FACES, FILES};
+use image::imageops::{resize, FilterType};
+use image::RgbImage;
+use mf_core::engine::Engine;
+use mf_core::library::Library;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub const PREVIEWS: usize = 2_000;
+
+pub fn prepare(data: &Path) -> Outcome {
+    let db = data.join("library.db");
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(data.join(format!("library.db{end}")));
+    }
+    let start = Instant::now();
+    Library::open(&db)?.insert_all(fake::files(FILES))?;
+    println!("  {FILES} files added in {:.1} s", start.elapsed().as_secs_f64());
+    fake::previews(data, PREVIEWS, 1)?;
+    fake::save_jpeg(&data.join("photo.jpg"), 4000, 3000, &mut fake::Rng::new(4))?;
+    std::fs::write(data.join("ready"), "")?;
+    Ok(())
+}
+
+fn slowest(n: u64, mut run: impl FnMut(u64) -> Outcome) -> Result<Duration, Box<dyn std::error::Error>> {
+    let mut worst = Duration::ZERO;
+    for i in 0..n {
+        let start = Instant::now();
+        run(i)?;
+        worst = worst.max(start.elapsed());
+    }
+    Ok(worst)
+}
+
+pub fn search(data: &Path, report: &mut Report) -> Outcome {
+    let lib = Library::open(&data.join("library.db"))?;
+    let mut r = fake::Rng::new(5);
+    // Typing starts with very short, very common beginnings, so those are included on purpose.
+    let names = ["i", "img", "IMG_0123", "شهادة", "تف", "img_499999", "2019 vehicle", "صورة جماعية", "nothing here"];
+    let texts = ["c", "certificate", "الإسعافات", "building 3", "maintenance record", "برنامج", "4521", "safety inst"];
+    let mut found = 0;
+    let mut add = |name: &str, d: Duration| report.add(measure(name, ms(d), "ms", Some(200.0)));
+    add("Search by name, slowest of 200", slowest(200, |i| {
+        found += lib.search(names[i as usize % names.len()], 100)?.len();
+        Ok(())
+    })?);
+    add("Search text inside photos, slowest of 200", slowest(200, |i| {
+        found += lib.search(texts[i as usize % texts.len()], 100)?.len();
+        Ok(())
+    })?);
+    add("Search by date, slowest of 200", slowest(200, |_| {
+        let from = 1_199_145_600 + r.below(590_000_000) as i64;
+        found += lib.between(from, from + 2_600_000, 100)?.len();
+        Ok(())
+    })?);
+    let faces = fake::faces(FACES);
+    add("Search 1 million faces, slowest of 200", slowest(200, |_| {
+        found += faces.search(&fake::face(&mut r), 100, threads()).len();
+        Ok(())
+    })?);
+    if found < 30_000 {
+        return Err(format!("The searches found too little ({found}), so the timing means nothing").into());
+    }
+    Ok(())
+}
+
+/// Blue, green and red planes, 0 to 255, as the face models expect.
+fn planes(img: &RgbImage) -> Vec<f32> {
+    (0..3).rev().flat_map(|c| img.pixels().map(move |p| p[c] as f32)).collect()
+}
+
+pub fn ai(home: &Path, data: &Path, report: &mut Report) -> Outcome {
+    let (system, library) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", _) => ("mac", "libonnxruntime.dylib"),
+        ("windows", _) => ("windows", "onnxruntime.dll"),
+        (_, "aarch64") => ("linux-arm", "libonnxruntime.so"),
+        _ => ("linux-x64", "libonnxruntime.so"),
+    };
+    let models = home.join("vendor/models");
+    // Full path, because Windows searches elsewhere for a bare library name.
+    let runtime = std::path::absolute(home.join("vendor/runtime").join(system).join(library))?;
+    let faces = fake::faces(FACES);
+    let start = Instant::now();
+    let mut engine = Engine::load(&runtime, &models, threads())?;
+    report.add(measure("Loading the face AI", ms(start.elapsed()), "ms", None));
+
+    let start = Instant::now();
+    let photo = image::open(data.join("photo.jpg"))?.into_rgb8();
+    let decode = start.elapsed();
+    let small = resize(&photo, 640, 640, FilterType::Triangle);
+    let shrink = start.elapsed() - decode;
+    engine.detect_raw(&planes(&small), 640, 640)?;
+    let detect = start.elapsed() - decode - shrink;
+    let large = resize(&photo, 1024, 1024, FilterType::Triangle);
+    engine.detect_raw(&planes(&large), 1024, 1024)?;
+    let before = Instant::now();
+    let print = engine.embed(&planes(&resize(&small, 112, 112, FilterType::Triangle)))?;
+    let embed = before.elapsed();
+    if faces.search(&print, 100, threads()).len() != 100 {
+        return Err("The uploaded photo search returned nothing".into());
+    }
+    report.add(measure("Search with an uploaded 12 MP photo", ms(start.elapsed()), "ms", Some(2000.0)));
+
+    let mut per_photo = decode + shrink + detect + embed * 2;
+    for (name, file, shape, counts) in [
+        ("Looking for text in a photo", "text_detect.onnx", [1, 3, 640, 640], true),
+        ("Reading one line of English", "text_english.onnx", [1, 3, 48, 320], false),
+        ("Reading one line of Arabic", "text_arabic.onnx", [1, 3, 48, 320], false),
+        ("Place and similar picture fingerprint", "place.onnx", [1, 3, 224, 224], true),
+    ] {
+        let took = engine.time_model(&models.join(file), &shape)?;
+        report.add(measure(name, ms(took), "ms", None));
+        if counts {
+            per_photo += took;
+        }
+    }
+    report.add(measure("Opening and shrinking a 12 MP photo", ms(decode + shrink), "ms", None));
+    report.add(measure("First scan, all AI, 2 faces per photo", 3600.0 / per_photo.as_secs_f64(), "photos per hour", None));
+    Ok(())
+}
