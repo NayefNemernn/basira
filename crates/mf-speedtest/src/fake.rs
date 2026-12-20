@@ -2,7 +2,7 @@
 
 use image::{codecs::jpeg::JpegEncoder, RgbImage};
 use mf_core::faces::{FaceIndex, DIM};
-use mf_core::library::{FileRecord, Kind};
+use mf_core::library::{DateSource, Entry, Kind};
 use std::path::Path;
 
 const START: i64 = 1_199_145_600; // 1 January 2008
@@ -41,7 +41,7 @@ const INSIDE: [&str; 6] = [
     "Vehicle maintenance record", "برنامج الاحتفال", "Safety instructions",
 ];
 
-pub fn files(n: usize) -> impl Iterator<Item = FileRecord> {
+pub fn files(n: usize) -> impl Iterator<Item = Entry> {
     let mut r = Rng::new(1);
     (0..n).map(move |i| {
         let (kind, ext) = match r.below(20) {
@@ -62,12 +62,15 @@ pub fn files(n: usize) -> impl Iterator<Item = FileRecord> {
         };
         let taken_at = START + r.below((END - START) as u64) as i64;
         let year = 1970 + taken_at / 31_556_952;
-        FileRecord {
-            name,
-            folder: format!("Archive/{year}/{}", EVENTS[r.below(8) as usize]),
+        Entry {
+            root: 1,
+            rel: format!("Archive/{year}/{}/{name}", EVENTS[r.below(8) as usize]),
             kind,
-            taken_at,
             size: 200_000 + r.below(12_000_000),
+            modified: taken_at,
+            taken_at,
+            date_source: DateSource::Inside,
+            cloud_only: false,
             text,
         }
     })
@@ -138,8 +141,8 @@ mod tests {
 
     #[test]
     fn fake_files_repeat() {
-        assert!(files(1_000).map(|f| f.name).eq(files(1_000).map(|f| f.name)));
-        assert!(files(1_000).filter(|f| has_arabic(&f.name)).count() >= 150);
+        assert!(files(1_000).map(|f| f.rel).eq(files(1_000).map(|f| f.rel)));
+        assert!(files(1_000).filter(|f| has_arabic(&f.rel)).count() >= 150);
         assert!(files(1_000).filter(|f| !f.text.is_empty()).count() >= 150);
     }
     #[test]

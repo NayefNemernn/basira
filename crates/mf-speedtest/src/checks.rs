@@ -5,7 +5,7 @@ use image::imageops::{resize, FilterType};
 use image::RgbImage;
 use mf_core::engine::Engine;
 use mf_core::faces::FaceIndex;
-use mf_core::library::Library;
+use mf_core::library::{KindFilter, Library};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,13 @@ pub fn prepare(data: &Path) -> Outcome {
         let _ = std::fs::remove_file(data.join(format!("library.db{end}")));
     }
     let start = Instant::now();
-    Library::create(&db, crate::PASSWORD)?.insert_all(fake::files(FILES))?;
+    let mut lib = Library::create(&db, crate::PASSWORD)?;
+    lib.add_root(Path::new("/fake"), None)?;
+    let files: Vec<_> = fake::files(FILES).collect();
+    for batch in files.chunks(10_000) {
+        lib.upsert(batch)?;
+    }
+    drop(lib);
     println!("  {FILES} files added in {:.1} s", start.elapsed().as_secs_f64());
     fake::previews(data, PREVIEWS, 1)?;
     fake::save_jpeg(&data.join("photo.jpg"), 4000, 3000, &mut fake::Rng::new(4))?;
@@ -54,16 +60,16 @@ pub fn search(data: &Path, report: &mut Report) -> Outcome {
     let mut found = 0;
     let mut add = |name: &str, d: Duration| report.add(measure(name, ms(d), "ms", Some(200.0)));
     add("Search by name, slowest of 200", slowest(200, |i| {
-        found += lib.search(names[i as usize % names.len()], 100)?.len();
+        found += lib.search(names[i as usize % names.len()], KindFilter::All, 100)?.len();
         Ok(())
     })?);
     add("Search text inside photos, slowest of 200", slowest(200, |i| {
-        found += lib.search(texts[i as usize % texts.len()], 100)?.len();
+        found += lib.search(texts[i as usize % texts.len()], KindFilter::All, 100)?.len();
         Ok(())
     })?);
     add("Search by date, slowest of 200", slowest(200, |_| {
         let from = 1_199_145_600 + r.below(590_000_000) as i64;
-        found += lib.between(from, from + 2_600_000, 100)?.len();
+        found += lib.between(from, from + 2_600_000, KindFilter::All, 100)?.len();
         Ok(())
     })?);
     let start = Instant::now();

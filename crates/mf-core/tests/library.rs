@@ -1,63 +1,76 @@
-use mf_core::library::{FileHit, FileRecord, Kind, Library};
+use mf_core::library::{DateSource, Entry, FileRow, Kind, KindFilter, Library, State};
+use std::path::Path;
 use tempfile::{tempdir, TempDir};
 
-fn rec(name: &str, taken_at: i64, text: &str) -> FileRecord {
-    FileRecord { name: name.into(), folder: String::new(), kind: Kind::Photo, taken_at, size: 1, text: text.into() }
+fn entry(rel: &str, taken_at: i64, text: &str) -> Entry {
+    Entry {
+        root: 1,
+        rel: rel.into(),
+        kind: mf_core::scan::kind_of(rel),
+        size: 1,
+        modified: taken_at,
+        taken_at,
+        date_source: DateSource::File,
+        cloud_only: false,
+        text: text.into(),
+    }
 }
-fn build(files: Vec<FileRecord>) -> (Library, TempDir) {
+fn build(files: Vec<Entry>) -> (Library, TempDir) {
     let d = tempdir().unwrap();
     let mut l = Library::create(&d.path().join("i.db"), "test pass").unwrap();
-    l.insert_all(files.into_iter()).unwrap();
+    assert_eq!(l.add_root(Path::new("/archive"), None).unwrap(), 1);
+    l.upsert(&files).unwrap();
     (l, d)
 }
-fn lib_with(f: &[(&str, i64)]) -> (Library, TempDir) { build(f.iter().map(|(n, t)| rec(n, *t, "")).collect()) }
-fn lib_with_text(f: &[(&str, &str)]) -> (Library, TempDir) { build(f.iter().map(|(n, t)| rec(n, 1, t)).collect()) }
-fn names(h: rusqlite::Result<Vec<FileHit>>) -> Vec<String> { h.unwrap().into_iter().map(|h| h.name).collect() }
+fn lib_with(f: &[(&str, i64)]) -> (Library, TempDir) { build(f.iter().map(|(n, t)| entry(n, *t, "")).collect()) }
+fn lib_with_text(f: &[(&str, &str)]) -> (Library, TempDir) { build(f.iter().map(|(n, t)| entry(n, 1, t)).collect()) }
+fn names(h: rusqlite::Result<Vec<FileRow>>) -> Vec<String> { h.unwrap().into_iter().map(|h| h.name).collect() }
+fn find(l: &Library, q: &str) -> Vec<String> { names(l.search(q, KindFilter::All, 50)) }
 
 #[test]
 fn finds_by_start_of_word() {
     let (l, _d) = lib_with(&[("IMG_4104.JPG", 1), ("Certificate_7.pdf", 2)]);
-    assert_eq!(names(l.search("cert", 10)), ["Certificate_7.pdf"]);
-    assert_eq!(names(l.search("4104", 10)), ["IMG_4104.JPG"]);
+    assert_eq!(find(&l, "cert"), ["Certificate_7.pdf"]);
+    assert_eq!(find(&l, "4104"), ["IMG_4104.JPG"]);
 }
 #[test]
 fn finds_arabic_names() {
     let (l, _d) = lib_with(&[("شهادة التخرج.pdf", 1), ("a.jpg", 2)]);
-    assert_eq!(names(l.search("التخرج", 10)), ["شهادة التخرج.pdf"]);
+    assert_eq!(find(&l, "التخرج"), ["شهادة التخرج.pdf"]);
 }
 #[test]
 fn finds_text_inside() {
     let (l, _d) = lib_with_text(&[("IMG_1.JPG", "Certificate of Training"), ("IMG_2.JPG", "")]);
-    assert_eq!(names(l.search("training", 10)), ["IMG_1.JPG"]);
+    assert_eq!(find(&l, "training"), ["IMG_1.JPG"]);
 }
 #[test]
 fn arabic_spelling_forms() {
     let (l, _d) = lib_with_text(&[("a.jpg", "شَهَادَة إلى أحمد")]);
     for q in ["شهاده", "الي", "احمد", "شَهادة"] {
-        assert_eq!(l.search(q, 10).unwrap().len(), 1, "{q}");
+        assert_eq!(find(&l, q).len(), 1, "{q}");
     }
 }
 #[test]
 fn odd_text_never_errors() {
     let (l, _d) = lib_with(&[("a.jpg", 1)]);
     for q in ["\"", "*", "-", "a\"b", "   ", "", "AND", "a:b", "NEAR(", "\0"] {
-        assert!(l.search(q, 10).is_ok(), "{q:?}");
+        assert!(l.search(q, KindFilter::All, 10).is_ok(), "{q:?}");
     }
 }
 #[test]
 fn blank_text_finds_nothing() {
     let (l, _d) = lib_with(&[("a.jpg", 1)]);
-    assert!(l.search("  ", 10).unwrap().is_empty());
+    assert!(find(&l, "  ").is_empty());
 }
 #[test]
 fn newest_first_and_limited() {
     let (l, _d) = lib_with(&[("a 1", 1), ("a 3", 3), ("a 2", 2)]);
-    assert_eq!(names(l.search("a", 2)), ["a 3", "a 2"]);
+    assert_eq!(names(l.search("a", KindFilter::All, 2)), ["a 3", "a 2"]);
 }
 #[test]
 fn date_range_excludes_end() {
     let (l, _d) = lib_with(&[("x", 10), ("y", 20)]);
-    assert_eq!(names(l.between(10, 20, 9)), ["x"]);
+    assert_eq!(names(l.between(10, 20, KindFilter::All, 9)), ["x"]);
     assert_eq!(l.count().unwrap(), 2);
 }
 #[test]
@@ -71,32 +84,97 @@ fn opens_in_arabic_folder() {
 fn keeps_files_from_the_same_second_and_odd_dates() {
     let (l, _d) = lib_with(&[("same a", 5), ("same b", 5), ("same old", -2_000_000_000), ("same broken", i64::MAX), ("same c", 5)]);
     assert_eq!(l.count().unwrap(), 5);
-    let found = names(l.search("same", 10));
+    let found = find(&l, "same");
     assert_eq!((found.len(), &found[0][..], &found[4][..]), (5, "same broken", "same old"));
-    assert_eq!(names(l.between(5, 6, 10)).len(), 3);
-    assert_eq!(l.search("broken", 1).unwrap()[0].taken_at, i64::MAX);
+    assert_eq!(names(l.between(5, 6, KindFilter::All, 10)).len(), 3);
+    assert_eq!(l.search("broken", KindFilter::All, 1).unwrap()[0].taken_at, i64::MAX);
 }
 #[test]
 fn older_files_added_later_stay_in_order() {
     let (mut l, _d) = lib_with(&[("img new", 300), ("img old", 100)]);
-    l.insert_all([rec("img middle", 200, ""), rec("img oldest", 50, "")].into_iter()).unwrap();
-    assert_eq!(names(l.search("img", 3)), ["img new", "img middle", "img old"]);
-    assert_eq!(names(l.between(0, 250, 9)), ["img middle", "img old", "img oldest"]);
-}
-#[test]
-fn removed_files_are_not_found() {
-    let (mut l, _d) = lib_with(&[("radio one", 1), ("radio two", 2)]);
-    let gone = l.search("two", 1).unwrap()[0].id;
-    l.remove(gone).unwrap();
-    assert_eq!(names(l.search("radio", 9)), ["radio one"]);
-    l.insert_all([rec("radio two", 2, "")].into_iter()).unwrap();
-    assert_eq!(names(l.search("radio", 9)), ["radio two", "radio one"]);
+    l.upsert(&[entry("img middle", 200, ""), entry("img oldest", 50, "")]).unwrap();
+    assert_eq!(names(l.search("img", KindFilter::All, 3)), ["img new", "img middle", "img old"]);
+    assert_eq!(names(l.between(0, 250, KindFilter::All, 9)), ["img middle", "img old", "img oldest"]);
 }
 #[test]
 fn warm_up_reads_the_whole_file() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("مكتبة.db");
-    { let mut l = Library::create(&p, "test pass").unwrap(); l.insert_all((0..2000).map(|i| rec(&format!("f{i}"), i, "text"))).unwrap(); }
+    {
+        let mut l = Library::create(&p, "test pass").unwrap();
+        l.add_root(Path::new("/a"), None).unwrap();
+        l.upsert(&(0..2000).map(|i| entry(&format!("f{i}"), i, "text")).collect::<Vec<_>>()).unwrap();
+    }
     assert_eq!(mf_core::library::warm_up(&p).unwrap(), std::fs::metadata(&p).unwrap().len());
     assert!(mf_core::library::warm_up(&d.path().join("missing.db")).is_err());
+}
+
+// New in Plan 2
+
+#[test]
+fn upsert_then_find_by_name_folder_and_kind() {
+    let (l, _d) = lib_with(&[("Field training/IMG_1.jpg", 1), ("Field training/clip.mp4", 2), ("Other/x.jpg", 3)]);
+    assert_eq!(names(l.search("training", KindFilter::Only(Kind::Photo), 9)), ["IMG_1.jpg"]);
+    assert_eq!(names(l.search("training", KindFilter::Only(Kind::Video), 9)), ["clip.mp4"]);
+    assert_eq!(find(&l, "training").len(), 2);
+    let row = &l.search("clip", KindFilter::All, 1).unwrap()[0];
+    assert_eq!((row.kind, row.rel.as_str(), row.state), (Kind::Video, "Field training/clip.mp4", State::Ok));
+    assert_eq!(l.full_path(row).unwrap(), Path::new("/archive").join("Field training").join("clip.mp4"));
+}
+#[test]
+fn changing_a_date_keeps_the_key() {
+    let (mut l, _d) = lib_with(&[("drill a.jpg", 100), ("drill b.jpg", 200)]);
+    let key = l.search("a", KindFilter::All, 1).unwrap()[0].key;
+    l.set_date(key, 300, DateSource::Inside).unwrap();
+    let row = l.get(key).unwrap().unwrap();
+    assert_eq!((row.key, row.taken_at, row.date_source), (key, 300, DateSource::Inside));
+    assert_eq!(find(&l, "drill"), ["drill a.jpg", "drill b.jpg"]);
+    assert_eq!(names(l.between(250, 400, KindFilter::All, 9)), ["drill a.jpg"]);
+}
+#[test]
+fn upsert_same_rel_updates_not_duplicates() {
+    let (mut l, _d) = lib_with(&[("a/x.jpg", 1)]);
+    let key = l.search("x", KindFilter::All, 1).unwrap()[0].key;
+    let mut changed = entry("a/x.jpg", 1, "");
+    changed.size = 999;
+    assert_eq!(l.upsert(&[changed]).unwrap(), [key]);
+    assert_eq!(l.count().unwrap(), 1);
+    assert_eq!(l.get(key).unwrap().unwrap().size, 999);
+    assert_eq!(l.known(1).unwrap()["a/x.jpg"], (999, 1, key));
+}
+#[test]
+fn odd_names_are_kept() {
+    let (l, _d) = lib_with(&[("😀 مهمة-Drill .JPG", 1), (" leading space.png", 2), ("NOEXT", 3)]);
+    assert_eq!(find(&l, "مهمة"), ["😀 مهمة-Drill .JPG"]);
+    assert_eq!(find(&l, "drill"), ["😀 مهمة-Drill .JPG"]);
+    assert_eq!(find(&l, "leading"), [" leading space.png"]);
+    assert_eq!(find(&l, "noext"), ["NOEXT"]);
+}
+#[test]
+fn offline_root_files_are_marked() {
+    let (mut l, _d) = lib_with(&[("a.jpg", 1)]);
+    l.set_root_online(1, false, Path::new("/archive")).unwrap();
+    assert_eq!(l.search("a", KindFilter::All, 1).unwrap()[0].state, State::Offline);
+    assert!(!l.roots().unwrap()[0].online);
+    l.set_root_online(1, true, Path::new("/moved/archive")).unwrap();
+    let row = &l.search("a", KindFilter::All, 1).unwrap()[0];
+    assert_eq!((row.state, l.full_path(row).unwrap()), (State::Ok, Path::new("/moved/archive").join("a.jpg")));
+}
+#[test]
+fn removed_keys_leave_search() {
+    let (mut l, _d) = lib_with(&[("radio one", 1), ("radio two", 2)]);
+    let keys: Vec<i64> = l.search("radio", KindFilter::All, 9).unwrap().iter().map(|r| r.key).collect();
+    l.remove_keys(&keys).unwrap();
+    assert!(find(&l, "radio").is_empty());
+    assert_eq!(l.count().unwrap(), 0);
+}
+#[test]
+fn states_and_roots() {
+    let (mut l, _d) = lib_with(&[("a.jpg", 1)]);
+    let key = l.search("a", KindFilter::All, 1).unwrap()[0].key;
+    l.set_state(key, State::Failed).unwrap();
+    assert_eq!(l.get(key).unwrap().unwrap().state, State::Failed);
+    assert_eq!(l.add_root(Path::new("/archive"), None).unwrap(), 1, "same path gives the same root");
+    assert_eq!(l.add_root(Path::new("/other"), Some("vol-2".into())).unwrap(), 2);
+    assert_eq!(l.roots().unwrap()[1].volume.as_deref(), Some("vol-2"));
 }

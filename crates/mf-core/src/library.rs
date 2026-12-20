@@ -1,9 +1,10 @@
-//! File records with name, text and date search, stored in SQLite.
+//! The encrypted index: folders, files, dates and name search, stored in SQLite.
 
-use rusqlite::{params, Connection, OpenFlags, Result, Row};
-use std::path::Path;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Result, Row, Transaction};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Photo,
     Video,
@@ -11,23 +12,74 @@ pub enum Kind {
     Other,
 }
 
+/// Where a file's date came from, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateSource {
+    /// Inside the photo or video.
+    Inside,
+    /// In the file name.
+    Name,
+    /// The file date, which copying can change, so it is uncertain.
+    File,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Ok,
+    /// Its drive is not connected.
+    Offline,
+    /// It could not be read.
+    Failed,
+    /// Stored in the cloud and not on this PC, so it is never opened.
+    CloudOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindFilter {
+    All,
+    Only(Kind),
+}
+
+/// A folder the user added.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Root {
+    pub id: i64,
+    pub path: PathBuf,
+    /// The drive's own identity, so it is recognised under another letter or path.
+    pub volume: Option<String>,
+    pub online: bool,
+}
+
+/// What the scanner found about one file.
 #[derive(Clone, Debug)]
-pub struct FileRecord {
-    pub name: String,
-    pub folder: String,
+pub struct Entry {
+    pub root: i64,
+    /// Path inside the root, with `/` between folders.
+    pub rel: String,
     pub kind: Kind,
-    /// Unix seconds.
-    pub taken_at: i64,
     pub size: u64,
-    /// Text read inside the file. May be empty.
+    /// Unix seconds.
+    pub modified: i64,
+    pub taken_at: i64,
+    pub date_source: DateSource,
+    pub cloud_only: bool,
+    /// Text read inside the file. Empty until text reading exists.
     pub text: String,
 }
 
+/// One file as the screens see it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FileHit {
-    pub id: i64,
+pub struct FileRow {
+    /// Never changes, so previews and later faces can point to it.
+    pub key: i64,
+    pub root: i64,
+    pub rel: String,
     pub name: String,
+    pub kind: Kind,
+    pub size: u64,
     pub taken_at: i64,
+    pub date_source: DateSource,
+    pub state: State,
 }
 
 pub struct Library {
@@ -65,20 +117,104 @@ pub fn warm_up(path: &Path) -> std::io::Result<u64> {
     std::io::copy(&mut file, &mut std::io::sink())
 }
 
-fn hit(row: &Row) -> Result<FileHit> {
-    Ok(FileHit { id: row.get(0)?, name: row.get(1)?, taken_at: row.get(2)? })
-}
-
 /// Room for this many files dated to the same second.
 const PER_SECOND: i64 = 1 << 24;
 
-/// The first id for files of this second. Ids rise with the date, so the search index is
-/// already in date order and common words need no sorting. Dates outside the years 1 to 9999
-/// are placed at the nearest end.
+/// The first order id for files of this second. Order ids rise with the date, so the search
+/// index is already in date order and common words need no sorting. Dates outside the years
+/// 1 to 9999 are placed at the nearest end.
 fn first_id(taken_at: i64) -> i64 {
     const YEAR_1: i64 = -62_135_596_800;
     const YEAR_9999: i64 = 253_402_300_799;
     (taken_at.clamp(YEAR_1, YEAR_9999) - YEAR_1) * PER_SECOND
+}
+
+fn kind_code(k: Kind) -> i64 {
+    match k {
+        Kind::Photo => 0,
+        Kind::Video => 1,
+        Kind::Document => 2,
+        Kind::Other => 3,
+    }
+}
+
+fn kind_from(code: i64) -> Kind {
+    match code {
+        0 => Kind::Photo,
+        1 => Kind::Video,
+        2 => Kind::Document,
+        _ => Kind::Other,
+    }
+}
+
+fn source_code(s: DateSource) -> i64 {
+    match s {
+        DateSource::Inside => 0,
+        DateSource::Name => 1,
+        DateSource::File => 2,
+    }
+}
+
+fn source_from(code: i64) -> DateSource {
+    match code {
+        0 => DateSource::Inside,
+        1 => DateSource::Name,
+        _ => DateSource::File,
+    }
+}
+
+fn state_code(s: State) -> i64 {
+    match s {
+        State::Ok => 0,
+        State::Offline => 1,
+        State::Failed => 2,
+        State::CloudOnly => 3,
+    }
+}
+
+fn state_from(code: i64) -> State {
+    match code {
+        1 => State::Offline,
+        2 => State::Failed,
+        3 => State::CloudOnly,
+        _ => State::Ok,
+    }
+}
+
+fn kind_filter(k: KindFilter) -> i64 {
+    match k {
+        KindFilter::All => -1,
+        KindFilter::Only(k) => kind_code(k),
+    }
+}
+
+/// The columns `file_row` reads, in its order. `f` is `files`, `r` is `roots`.
+const ROW_COLUMNS: &str =
+    "f.key, f.root, f.rel, f.name, f.kind, f.size, f.taken_at, f.date_source, f.state, r.online";
+
+fn file_row(row: &Row) -> Result<FileRow> {
+    let online: bool = row.get(9)?;
+    let state = state_from(row.get(8)?);
+    Ok(FileRow {
+        key: row.get(0)?,
+        root: row.get(1)?,
+        rel: row.get(2)?,
+        name: row.get(3)?,
+        kind: kind_from(row.get(4)?),
+        size: row.get::<_, i64>(5)? as u64,
+        taken_at: row.get(6)?,
+        date_source: source_from(row.get(7)?),
+        // Files of an unplugged drive show as offline, whatever they were before.
+        state: if online { state } else { State::Offline },
+    })
+}
+
+/// The last part of a path inside a root, and the folders before it.
+fn split_rel(rel: &str) -> (&str, &str) {
+    match rel.rfind('/') {
+        Some(at) => (&rel[at + 1..], &rel[..at]),
+        None => (rel, ""),
+    }
 }
 
 /// Why a library could not be opened, in words for the user.
@@ -112,6 +248,28 @@ impl From<rusqlite::Error> for OpenError {
     }
 }
 
+/// The next free order id for a file of this date.
+fn next_order_id(tx: &Transaction, taken_at: i64) -> Result<i64> {
+    let first = first_id(taken_at);
+    let last: Option<i64> = tx
+        .prepare_cached("SELECT max(order_id) FROM files WHERE order_id >= ? AND order_id < ?")?
+        .query_row([first, first + PER_SECOND], |row| row.get(0))?;
+    Ok(last.map_or(first, |id| id + 1))
+}
+
+/// Puts a file's words in the search index under its order id.
+fn index_words(tx: &Transaction, order_id: i64, rel: &str, text: &str) -> Result<()> {
+    let (name, folder) = split_rel(rel);
+    tx.prepare_cached("INSERT INTO words (rowid, name, folder, text) VALUES (?, ?, ?, ?)")?
+        .execute(params![order_id, normalise(name), normalise(folder), normalise(text)])?;
+    Ok(())
+}
+
+fn unindex_words(tx: &Transaction, order_id: i64) -> Result<()> {
+    tx.prepare_cached("DELETE FROM words WHERE rowid = ?")?.execute([order_id])?;
+    Ok(())
+}
+
 impl Library {
     /// Makes a new encrypted library. Refuses if a file is already there, so an existing
     /// library is never replaced.
@@ -141,9 +299,17 @@ impl Library {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA cache_size = -16000;
+             PRAGMA busy_timeout = 5000;
+             CREATE TABLE IF NOT EXISTS roots (
+                 id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, volume TEXT,
+                 online INTEGER NOT NULL DEFAULT 1);
              CREATE TABLE IF NOT EXISTS files (
-                 id INTEGER PRIMARY KEY, name TEXT NOT NULL, folder TEXT NOT NULL,
-                 kind INTEGER NOT NULL, taken_at INTEGER NOT NULL, size INTEGER NOT NULL);
+                 key INTEGER PRIMARY KEY, order_id INTEGER NOT NULL UNIQUE,
+                 root INTEGER NOT NULL, rel TEXT NOT NULL, name TEXT NOT NULL,
+                 kind INTEGER NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL,
+                 taken_at INTEGER NOT NULL, date_source INTEGER NOT NULL,
+                 state INTEGER NOT NULL, text TEXT NOT NULL DEFAULT '',
+                 UNIQUE (root, rel));
              CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
                  name, folder, text, content = '', contentless_delete = 1, prefix = '1 2 3',
                  tokenize = 'unicode61 remove_diacritics 2');",
@@ -151,70 +317,193 @@ impl Library {
         Ok(Library { db })
     }
 
-    /// Adds all files, or none of them if something fails.
-    pub fn insert_all(&mut self, files: impl Iterator<Item = FileRecord>) -> Result<()> {
-        // The text index is written much faster in id order.
-        let mut files: Vec<_> = files.collect();
-        files.sort_by_key(|f| f.taken_at);
+    /// Adds a folder, or returns the id it already has.
+    pub fn add_root(&mut self, path: &Path, volume: Option<String>) -> Result<i64> {
+        let path = path.to_string_lossy();
+        let found: Option<i64> =
+            self.db.query_row("SELECT id FROM roots WHERE path = ?", [&path], |r| r.get(0)).optional()?;
+        if let Some(id) = found {
+            return Ok(id);
+        }
+        self.db.execute("INSERT INTO roots (path, volume) VALUES (?, ?)", params![path, volume])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn roots(&self) -> Result<Vec<Root>> {
+        self.db
+            .prepare_cached("SELECT id, path, volume, online FROM roots ORDER BY id")?
+            .query_map([], |r| {
+                Ok(Root {
+                    id: r.get(0)?,
+                    path: PathBuf::from(r.get::<_, String>(1)?),
+                    volume: r.get(2)?,
+                    online: r.get(3)?,
+                })
+            })?
+            .collect()
+    }
+
+    /// Marks a folder's drive as connected or not. `path` is where it is now, which can change
+    /// when a drive gets another letter.
+    pub fn set_root_online(&mut self, root: i64, online: bool, path: &Path) -> Result<()> {
+        self.db.execute(
+            "UPDATE roots SET online = ?, path = ? WHERE id = ?",
+            params![online, path.to_string_lossy(), root],
+        )?;
+        Ok(())
+    }
+
+    /// Adds new files and updates known ones, in one transaction, so all of them are searchable
+    /// at once. Returns each file's key, in the order given.
+    pub fn upsert(&mut self, batch: &[Entry]) -> Result<Vec<i64>> {
+        // The text index is written much faster in date order.
+        let mut order: Vec<usize> = (0..batch.len()).collect();
+        order.sort_by_key(|&i| batch[i].taken_at);
+        let mut keys = vec![0; batch.len()];
         let tx = self.db.transaction()?;
-        {
-            let mut file = tx.prepare(
-                "INSERT INTO files (id, name, folder, kind, taken_at, size) VALUES (?, ?, ?, ?, ?, ?)",
-            )?;
-            let mut last_id = tx.prepare("SELECT max(id) FROM files WHERE id >= ? AND id < ?")?;
-            let mut words =
-                tx.prepare("INSERT INTO words (rowid, name, folder, text) VALUES (?, ?, ?, ?)")?;
-            for f in files {
-                let size = i64::try_from(f.size).unwrap_or(i64::MAX);
-                let first = first_id(f.taken_at);
-                let last: Option<i64> =
-                    last_id.query_row([first, first + PER_SECOND], |row| row.get(0))?;
-                let id = last.map_or(first, |id| id + 1);
-                file.execute(params![id, f.name, f.folder, f.kind as i64, f.taken_at, size])?;
-                words.execute(params![
-                    id,
-                    normalise(&f.name),
-                    normalise(&f.folder),
-                    normalise(&f.text)
-                ])?;
+        for i in order {
+            let e = &batch[i];
+            let (name, _) = split_rel(&e.rel);
+            let size = i64::try_from(e.size).unwrap_or(i64::MAX);
+            let state = state_code(if e.cloud_only { State::CloudOnly } else { State::Ok });
+            let old: Option<(i64, i64)> = tx
+                .prepare_cached("SELECT key, order_id FROM files WHERE root = ? AND rel = ?")?
+                .query_row(params![e.root, e.rel], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            if let Some((_, old_order)) = old {
+                unindex_words(&tx, old_order)?;
+                // The old order id is freed first, so a file whose date did not change keeps it.
+                tx.prepare_cached("UPDATE files SET order_id = -order_id WHERE order_id = ?")?
+                    .execute([old_order])?;
+            }
+            let order_id = next_order_id(&tx, e.taken_at)?;
+            let fields = params![
+                order_id, e.root, e.rel, name, kind_code(e.kind), size, e.modified,
+                e.taken_at, source_code(e.date_source), state, e.text
+            ];
+            keys[i] = match old {
+                Some((key, _)) => {
+                    tx.prepare_cached(
+                        "UPDATE files SET order_id = ?1, root = ?2, rel = ?3, name = ?4, kind = ?5,
+                         size = ?6, modified = ?7, taken_at = ?8, date_source = ?9, state = ?10,
+                         text = ?11 WHERE key = ?12",
+                    )?
+                    .execute(rusqlite::params_from_iter(
+                        fields.iter().copied().chain(std::iter::once(&key as &dyn rusqlite::ToSql)),
+                    ))?;
+                    key
+                }
+                None => {
+                    tx.prepare_cached(
+                        "INSERT INTO files (order_id, root, rel, name, kind, size, modified,
+                         taken_at, date_source, state, text)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    )?
+                    .execute(fields)?;
+                    tx.last_insert_rowid()
+                }
+            };
+            index_words(&tx, order_id, &e.rel, &e.text)?;
+        }
+        tx.commit()?;
+        Ok(keys)
+    }
+
+    /// Every file already known in a folder: path inside it, then size, modified time and key.
+    pub fn known(&self, root: i64) -> Result<HashMap<String, (u64, i64, i64)>> {
+        self.db
+            .prepare_cached("SELECT rel, size, modified, key FROM files WHERE root = ?")?
+            .query_map([root], |r| {
+                Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)? as u64, r.get(2)?, r.get(3)?)))
+            })?
+            .collect()
+    }
+
+    /// Removes files from the library and from search.
+    pub fn remove_keys(&mut self, keys: &[i64]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for key in keys {
+            let order: Option<i64> = tx
+                .prepare_cached("SELECT order_id FROM files WHERE key = ?")?
+                .query_row([key], |r| r.get(0))
+                .optional()?;
+            if let Some(order) = order {
+                unindex_words(&tx, order)?;
+                tx.prepare_cached("DELETE FROM files WHERE key = ?")?.execute([key])?;
             }
         }
         tx.commit()
     }
 
+    /// Gives a file a better date. Its key stays the same; its place in date order changes.
+    pub fn set_date(&mut self, key: i64, taken_at: i64, source: DateSource) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let found: Option<(i64, String, String)> = tx
+            .prepare_cached("SELECT order_id, rel, text FROM files WHERE key = ?")?
+            .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        if let Some((old_order, rel, text)) = found {
+            unindex_words(&tx, old_order)?;
+            tx.prepare_cached("UPDATE files SET order_id = -order_id WHERE key = ?")?.execute([key])?;
+            let order_id = next_order_id(&tx, taken_at)?;
+            tx.prepare_cached(
+                "UPDATE files SET order_id = ?, taken_at = ?, date_source = ? WHERE key = ?",
+            )?
+            .execute(params![order_id, taken_at, source_code(source), key])?;
+            index_words(&tx, order_id, &rel, &text)?;
+        }
+        tx.commit()
+    }
+
+    pub fn set_state(&mut self, key: i64, state: State) -> Result<()> {
+        self.db.execute("UPDATE files SET state = ? WHERE key = ?", params![state_code(state), key])?;
+        Ok(())
+    }
+
     /// Files whose name, folder or inside text has words starting with every word typed.
     /// Newest first.
-    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<FileHit>> {
+    pub fn search(&self, text: &str, kind: KindFilter, limit: usize) -> Result<Vec<FileRow>> {
         let query = to_query(text);
         if query.is_empty() {
             return Ok(Vec::new());
         }
         self.db
-            .prepare_cached(
-                "SELECT f.id, f.name, f.taken_at FROM words w JOIN files f ON f.id = w.rowid
-                 WHERE words MATCH ? ORDER BY w.rowid DESC LIMIT ?",
-            )?
-            .query_map(params![query, limit as i64], hit)?
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM words w
+                 JOIN files f ON f.order_id = w.rowid JOIN roots r ON r.id = f.root
+                 WHERE words MATCH ?1 AND (?2 < 0 OR f.kind = ?2)
+                 ORDER BY w.rowid DESC LIMIT ?3"
+            ))?
+            .query_map(params![query, kind_filter(kind), limit as i64], file_row)?
             .collect()
     }
 
     /// Files taken from `from` up to but not including `to`. Newest first.
-    pub fn between(&self, from: i64, to: i64, limit: usize) -> Result<Vec<FileHit>> {
+    pub fn between(&self, from: i64, to: i64, kind: KindFilter, limit: usize) -> Result<Vec<FileRow>> {
         self.db
-            .prepare_cached(
-                "SELECT id, name, taken_at FROM files
-                 WHERE id >= ? AND id < ? ORDER BY id DESC LIMIT ?",
-            )?
-            .query_map(params![first_id(from), first_id(to), limit as i64], hit)?
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
+                 WHERE f.order_id >= ?1 AND f.order_id < ?2 AND (?3 < 0 OR f.kind = ?3)
+                 ORDER BY f.order_id DESC LIMIT ?4"
+            ))?
+            .query_map(params![first_id(from), first_id(to), kind_filter(kind), limit as i64], file_row)?
             .collect()
     }
 
-    /// Removes a file from the library and from search.
-    pub fn remove(&mut self, id: i64) -> Result<()> {
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM words WHERE rowid = ?", [id])?;
-        tx.execute("DELETE FROM files WHERE id = ?", [id])?;
-        tx.commit()
+    pub fn get(&self, key: i64) -> Result<Option<FileRow>> {
+        self.db
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root WHERE f.key = ?"
+            ))?
+            .query_row([key], file_row)
+            .optional()
+    }
+
+    /// Where the file is on disk now.
+    pub fn full_path(&self, row: &FileRow) -> Result<PathBuf> {
+        let root: String =
+            self.db.query_row("SELECT path FROM roots WHERE id = ?", [row.root], |r| r.get(0))?;
+        Ok(row.rel.split('/').fold(PathBuf::from(root), |path, part| path.join(part)))
     }
 
     pub fn count(&self) -> Result<u64> {

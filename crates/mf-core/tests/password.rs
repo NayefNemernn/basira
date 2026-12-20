@@ -1,7 +1,9 @@
-use mf_core::library::{FileRecord, Kind, Library, OpenError};
+use mf_core::library::{DateSource, Entry, Kind, Library, OpenError};
 
 fn add(mut lib: Library, name: &str) {
-    lib.insert_all([FileRecord { name: name.into(), folder: "Archive".into(), kind: Kind::Photo, taken_at: 1, size: 1, text: String::new() }].into_iter()).unwrap();
+    lib.add_root(std::path::Path::new("/archive"), None).unwrap();
+    let e = Entry { root: 1, rel: name.into(), kind: Kind::Photo, size: 1, modified: 1, taken_at: 1, date_source: DateSource::File, cloud_only: false, text: String::new() };
+    lib.upsert(&[e]).unwrap();
 }
 
 fn raw_contains(path: &std::path::Path, needle: &[u8]) -> bool {
