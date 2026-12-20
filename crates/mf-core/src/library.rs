@@ -1,6 +1,6 @@
 //! File records with name, text and date search, stored in SQLite.
 
-use rusqlite::{params, Connection, Result, Row};
+use rusqlite::{params, Connection, OpenFlags, Result, Row};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,9 +81,62 @@ fn first_id(taken_at: i64) -> i64 {
     (taken_at.clamp(YEAR_1, YEAR_9999) - YEAR_1) * PER_SECOND
 }
 
+/// Why a library could not be opened, in words for the user.
+#[derive(Debug)]
+pub enum OpenError {
+    WrongPassword,
+    Missing,
+    AlreadyExists,
+    Other(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::WrongPassword => write!(f, "Wrong password"),
+            Self::Missing => write!(f, "No library was found in this folder"),
+            Self::AlreadyExists => write!(f, "A library already exists in this folder"),
+            Self::Other(why) => write!(f, "The library could not be opened: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+impl From<rusqlite::Error> for OpenError {
+    fn from(e: rusqlite::Error) -> Self {
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::NotADatabase) => OpenError::WrongPassword,
+            _ => OpenError::Other(e.to_string()),
+        }
+    }
+}
+
 impl Library {
-    pub fn open(path: &Path) -> Result<Library> {
-        let db = Connection::open(path)?;
+    /// Makes a new encrypted library. Refuses if a file is already there, so an existing
+    /// library is never replaced.
+    pub fn create(path: &Path, password: &str) -> std::result::Result<Library, OpenError> {
+        if path.exists() {
+            return Err(OpenError::AlreadyExists);
+        }
+        Self::unlock(path, password, OpenFlags::default())
+    }
+
+    /// Opens an existing encrypted library. Never makes a new one.
+    pub fn open(path: &Path, password: &str) -> std::result::Result<Library, OpenError> {
+        if !path.is_file() {
+            return Err(OpenError::Missing);
+        }
+        Self::unlock(path, password, OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE)
+    }
+
+    fn unlock(path: &Path, password: &str, flags: OpenFlags) -> std::result::Result<Library, OpenError> {
+        let db = Connection::open_with_flags(path, flags)?;
+        // The key must be set before anything else is read.
+        db.pragma_update(None, "cipher_log_level", "NONE")?;
+        db.pragma_update(None, "key", password)?;
+        // Reading the first page checks the password.
+        db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;

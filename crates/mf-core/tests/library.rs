@@ -6,7 +6,7 @@ fn rec(name: &str, taken_at: i64, text: &str) -> FileRecord {
 }
 fn build(files: Vec<FileRecord>) -> (Library, TempDir) {
     let d = tempdir().unwrap();
-    let mut l = Library::open(&d.path().join("i.db")).unwrap();
+    let mut l = Library::create(&d.path().join("i.db"), "test pass").unwrap();
     l.insert_all(files.into_iter()).unwrap();
     (l, d)
 }
@@ -65,7 +65,7 @@ fn opens_in_arabic_folder() {
     let d = tempdir().unwrap();
     let p = d.path().join("صور");
     std::fs::create_dir(&p).unwrap();
-    assert!(Library::open(&p.join("i.db")).is_ok());
+    assert!(Library::create(&p.join("i.db"), "test pass").is_ok());
 }
 #[test]
 fn keeps_files_from_the_same_second_and_odd_dates() {
@@ -96,7 +96,7 @@ fn removed_files_are_not_found() {
 fn warm_up_reads_the_whole_file() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("مكتبة.db");
-    { let mut l = Library::open(&p).unwrap(); l.insert_all((0..2000).map(|i| rec(&format!("f{i}"), i, "text"))).unwrap(); }
+    { let mut l = Library::create(&p, "test pass").unwrap(); l.insert_all((0..2000).map(|i| rec(&format!("f{i}"), i, "text"))).unwrap(); }
     assert_eq!(mf_core::library::warm_up(&p).unwrap(), std::fs::metadata(&p).unwrap().len());
     assert!(mf_core::library::warm_up(&d.path().join("missing.db")).is_err());
 }

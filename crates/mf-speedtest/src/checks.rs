@@ -17,7 +17,7 @@ pub fn prepare(data: &Path) -> Outcome {
         let _ = std::fs::remove_file(data.join(format!("library.db{end}")));
     }
     let start = Instant::now();
-    Library::open(&db)?.insert_all(fake::files(FILES))?;
+    Library::create(&db, crate::PASSWORD)?.insert_all(fake::files(FILES))?;
     println!("  {FILES} files added in {:.1} s", start.elapsed().as_secs_f64());
     fake::previews(data, PREVIEWS, 1)?;
     fake::save_jpeg(&data.join("photo.jpg"), 4000, 3000, &mut fake::Rng::new(4))?;
@@ -46,7 +46,7 @@ pub fn search(data: &Path, report: &mut Report) -> Outcome {
     let start = Instant::now();
     mf_core::library::warm_up(&data.join("library.db"))?;
     report.add(measure("Getting search ready after opening", ms(start.elapsed()), "ms", None));
-    let lib = Library::open(&data.join("library.db"))?;
+    let lib = Library::open(&data.join("library.db"), crate::PASSWORD)?;
     let mut r = fake::Rng::new(5);
     // Typing starts with very short, very common beginnings, so those are included on purpose.
     let names = ["i", "img", "IMG_0123", "شهادة", "تف", "img_499999", "2019 vehicle", "صورة جماعية", "nothing here"];

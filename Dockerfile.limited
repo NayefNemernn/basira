@@ -1,7 +1,7 @@
 # A small Linux system that builds and runs the speed test without a graphics card.
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl gcc g++ libc6-dev pkg-config libfontconfig-dev libfreetype-dev \
+      ca-certificates curl gcc g++ libc6-dev pkg-config perl make libfontconfig-dev libfreetype-dev \
       xvfb xauth libgl1-mesa-dri libgl1 libegl1 libgles2 libx11-xcb1 libxcursor1 libxi6 \
       libxkbcommon-x11-0 libxrandr2 fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*

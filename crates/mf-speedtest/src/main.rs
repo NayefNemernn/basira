@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const FILES: usize = 500_000;
 pub const FACES: usize = 1_000_000;
+/// The made-up library is encrypted like the real one, so search is measured with encryption on.
+pub const PASSWORD: &str = "speed test password";
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
