@@ -11,3 +11,4 @@ pub mod picture;
 pub mod previews;
 pub mod rows;
 pub mod scan;
+pub mod worker;

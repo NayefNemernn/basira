@@ -271,6 +271,28 @@ fn unindex_words(tx: &Transaction, order_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Gives a file a new date inside a transaction: its key stays, its place in date order moves.
+fn move_date(tx: &Transaction, touched: &mut crate::rows::Touched, key: i64, taken_at: i64, source: DateSource) -> Result<()> {
+    let found: Option<(i64, String, String, i64, i64)> = tx
+        .prepare_cached("SELECT order_id, rel, text, root, taken_at FROM files WHERE key = ?")?
+        .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .optional()?;
+    if let Some((old_order, rel, text, root, old_taken)) = found {
+        let folder = split_rel(&rel).1;
+        touched.add(root, folder, old_taken);
+        touched.add(root, folder, taken_at);
+        unindex_words(tx, old_order)?;
+        tx.prepare_cached("UPDATE files SET order_id = -order_id WHERE key = ?")?.execute([key])?;
+        let order_id = next_order_id(tx, taken_at)?;
+        tx.prepare_cached(
+            "UPDATE files SET order_id = ?, taken_at = ?, date_source = ?, date_checked = 1 WHERE key = ?",
+        )?
+        .execute(params![order_id, taken_at, source_code(source), key])?;
+        index_words(tx, order_id, &rel, &text)?;
+    }
+    Ok(())
+}
+
 impl Library {
     /// Makes a new encrypted library. Refuses if a file is already there, so an existing
     /// library is never replaced.
@@ -311,6 +333,7 @@ impl Library {
                  kind INTEGER NOT NULL, size INTEGER NOT NULL, modified INTEGER NOT NULL,
                  taken_at INTEGER NOT NULL, date_source INTEGER NOT NULL,
                  state INTEGER NOT NULL, text TEXT NOT NULL DEFAULT '',
+                 date_checked INTEGER NOT NULL DEFAULT 0,
                  UNIQUE (root, rel));
              CREATE INDEX IF NOT EXISTS files_place ON files (root, folder, order_id);
              CREATE TABLE IF NOT EXISTS rows (
@@ -412,7 +435,7 @@ impl Library {
                     tx.prepare_cached(
                         "UPDATE files SET order_id = ?1, root = ?2, rel = ?3, name = ?4, kind = ?5,
                          size = ?6, modified = ?7, taken_at = ?8, date_source = ?9, state = ?10,
-                         text = ?11, folder = ?12 WHERE key = ?13",
+                         text = ?11, folder = ?12, date_checked = 0 WHERE key = ?13",
                     )?
                     .execute(rusqlite::params_from_iter(
                         fields.iter().copied().chain(std::iter::once(&key as &dyn rusqlite::ToSql)),
@@ -470,25 +493,91 @@ impl Library {
     pub fn set_date(&mut self, key: i64, taken_at: i64, source: DateSource) -> Result<()> {
         let mut touched = crate::rows::Touched::default();
         let tx = self.db.transaction()?;
-        let found: Option<(i64, String, String, i64, i64)> = tx
-            .prepare_cached("SELECT order_id, rel, text, root, taken_at FROM files WHERE key = ?")?
-            .query_row([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-            .optional()?;
-        if let Some((old_order, rel, text, root, old_taken)) = found {
-            let folder = split_rel(&rel).1;
-            touched.add(root, folder, old_taken);
-            touched.add(root, folder, taken_at);
-            unindex_words(&tx, old_order)?;
-            tx.prepare_cached("UPDATE files SET order_id = -order_id WHERE key = ?")?.execute([key])?;
-            let order_id = next_order_id(&tx, taken_at)?;
-            tx.prepare_cached(
-                "UPDATE files SET order_id = ?, taken_at = ?, date_source = ? WHERE key = ?",
+        move_date(&tx, &mut touched, key, taken_at, source)?;
+        touched.refresh(&tx)?;
+        tx.commit()
+    }
+
+    /// Files whose date is only the file date and might be found inside: photos and videos
+    /// not looked at yet, on connected drives.
+    pub fn needs_date(&self, limit: usize) -> Result<Vec<FileRow>> {
+        self.db
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
+                 WHERE f.date_source = ?1 AND f.date_checked = 0 AND f.kind IN (?2, ?3)
+                 AND f.state = ?4 AND r.online ORDER BY f.order_id DESC LIMIT ?5"
+            ))?
+            .query_map(
+                params![source_code(DateSource::File), kind_code(Kind::Photo), kind_code(Kind::Video),
+                        state_code(State::Ok), limit as i64],
+                file_row,
             )?
-            .execute(params![order_id, taken_at, source_code(source), key])?;
-            index_words(&tx, order_id, &rel, &text)?;
+            .collect()
+    }
+
+    /// Saves what was found inside files, in one transaction: a date where one was found,
+    /// and a mark on every file so it is not looked at again.
+    pub fn finish_dates(&mut self, found: &[(i64, Option<i64>)]) -> Result<()> {
+        let mut touched = crate::rows::Touched::default();
+        let tx = self.db.transaction()?;
+        for (key, date) in found {
+            if let Some(t) = date {
+                move_date(&tx, &mut touched, *key, *t, DateSource::Inside)?;
+            }
+            tx.prepare_cached("UPDATE files SET date_checked = 1 WHERE key = ?")?.execute([key])?;
         }
         touched.refresh(&tx)?;
         tx.commit()
+    }
+
+    /// Saves made previews and marks photos that could not be read, in one transaction.
+    pub fn put_previews(&mut self, small: &[(i64, Vec<u8>)], covers: &[(i64, Vec<u8>)], failed: &[i64]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (key, bytes) in small {
+            tx.prepare_cached(
+                "INSERT INTO previews (key, small) VALUES (?, ?)
+                 ON CONFLICT (key) DO UPDATE SET small = excluded.small",
+            )?
+            .execute(params![key, bytes])?;
+        }
+        for (key, bytes) in covers {
+            tx.prepare_cached(
+                "INSERT INTO previews (key, cover) VALUES (?, ?)
+                 ON CONFLICT (key) DO UPDATE SET cover = excluded.cover",
+            )?
+            .execute(params![key, bytes])?;
+        }
+        for key in failed {
+            tx.prepare_cached("UPDATE files SET state = ? WHERE key = ?")?
+                .execute(params![state_code(State::Failed), key])?;
+        }
+        tx.commit()
+    }
+
+    /// Like `needs_preview`, but only in one folder of one added location and the folders inside it.
+    pub fn needs_preview_in(&self, root: i64, folder: &str, limit: usize) -> Result<Vec<FileRow>> {
+        self.db
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
+                 LEFT JOIN previews p ON p.key = f.key
+                 WHERE f.root = ?1 AND (f.folder = ?2 OR substr(f.folder, 1, length(?2) + 1) = ?2 || '/')
+                 AND f.kind = ?3 AND f.state = ?4 AND r.online AND p.small IS NULL
+                 ORDER BY f.order_id DESC LIMIT ?5"
+            ))?
+            .query_map(params![root, folder, kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?
+            .collect()
+    }
+
+    /// Photos on connected drives that are not only in the cloud: all of them, those with a
+    /// preview, and those that could not be read.
+    pub fn photo_counts(&self) -> Result<(u64, u64, u64)> {
+        self.db.query_row(
+            "SELECT count(*), count(p.small), total(f.state = ?2) FROM files f
+             JOIN roots r ON r.id = f.root LEFT JOIN previews p ON p.key = f.key
+             WHERE f.kind = ?1 AND f.state != ?3 AND r.online",
+            params![kind_code(Kind::Photo), state_code(State::Failed), state_code(State::CloudOnly)],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, f64>(2)? as u64)),
+        )
     }
 
     pub fn set_state(&mut self, key: i64, state: State) -> Result<()> {
