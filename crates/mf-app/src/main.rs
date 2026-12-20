@@ -15,6 +15,7 @@ use std::time::Duration;
 slint::include_modules!();
 
 mod library_view;
+mod measure;
 use library_view::View;
 
 /// What the window keeps while it is open. It lives on the display thread only.
@@ -37,6 +38,7 @@ fn main() {
     let renderer = std::env::var("MF_RENDERER").unwrap_or_else(|_| "software".into());
     let _ = slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderer).select();
 
+    measure::start();
     let ui = match App::new() {
         Ok(ui) => ui,
         Err(e) => {
@@ -257,6 +259,7 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                     ui.set_first_run(false);
                     ui.set_scan_line("".into());
                     ui.set_page("library".into());
+                    measure::library_shown();
                 }
                 Err(OpenError::WrongPassword) => {
                     ui.set_lock_message(ui.global::<Words>().get_wrong_password());
@@ -301,6 +304,7 @@ fn dev_actions(ui: &App) {
     slint::Timer::single_shot(Duration::from_millis(300), move || {
         let Some(ui) = weak.upgrade() else { return };
         if let Some(p) = try_password {
+            measure::unlock_pressed();
             if ui.get_first_run() {
                 ui.invoke_create(p.clone().into(), p.into());
             } else {
@@ -338,16 +342,54 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                     next = at;
                 }
             }
+            "wait-library" => {
+                if ui.get_page() != "library" {
+                    next = at;
+                }
+            }
             "sleep" => std::thread::sleep(Duration::from_millis(number as u64)),
             "open-row" => ui.invoke_open_row(number as i32),
             "open-tile" => ui.invoke_open_tile(number as i32),
             "scroll" => ui.invoke_scrolled(number),
             "panel" => ui.set_panel(arg.into()),
             "type" => {
+                measure::key_pressed();
                 ui.set_search_text(arg.into());
                 ui.invoke_search_changed(arg.into());
             }
             "back" => ui.invoke_back(),
+            "begin" => measure::begin(arg),
+            "end" => measure::end(),
+            // Scrolls smoothly, 12 px every 16 ms, for the given milliseconds.
+            "glide" => {
+                let steps = (number / 16.0).max(1.0) as u32;
+                let done = std::rc::Rc::new(std::cell::Cell::new(0u32));
+                let timer = std::rc::Rc::new(slint::Timer::default());
+                let (w, t2) = (ui.as_weak(), timer.clone());
+                timer.start(slint::TimerMode::Repeated, Duration::from_millis(16), move || {
+                    let Some(ui) = w.upgrade() else { return };
+                    ui.invoke_scrolled(12.0);
+                    done.set(done.get() + 1);
+                    if done.get() >= steps {
+                        t2.stop();
+                        run_script(ui.as_weak(), script.clone(), next);
+                    }
+                });
+                std::mem::forget(timer);
+                return;
+            }
+            "wait-results" => {
+                if ui.get_page() != "search" || with_state(|s| s.view.as_ref().is_some_and(|v| v.searching())) {
+                    next = at;
+                }
+            }
+            "report" => {
+                let text = measure::report();
+                println!("{text}");
+                if !arg.is_empty() {
+                    let _ = std::fs::write(arg, text);
+                }
+            }
             "snap" => {
                 if let Ok(shot) = ui.window().take_snapshot() {
                     let _ = image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec())

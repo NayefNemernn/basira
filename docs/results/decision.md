@@ -62,3 +62,9 @@ Run the Windows test (`Media-Finder-speed-test.zip`) on the slowest team PC and 
 ## Search with the encrypted index (Plan 2)
 
 The index is now encrypted with SQLCipher 4.21. On this Mac, with 500,000 files, the slowest of 200 searches took 5.2 ms for names, 1.3 ms for text inside photos and 0.4 ms for dates. All are far under the 200 ms target.
+
+## The first app (Plan 2)
+
+The app opens a 500,000-file library in under 0.1 s on the Mac and 0.7 s on the slowed machine,
+scrolls rows without a pause over 50 ms, and answers name searches in 0.2–0.5 s including the
+deliberate typing wait. Full numbers: `plan-2-results.md`.

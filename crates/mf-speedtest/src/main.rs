@@ -71,6 +71,13 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             println!("  {n} photos written to {}", dir.display());
             return Ok(true);
         }
+        "scan-test" => {
+            let dir = std::env::args().nth(2).map(PathBuf::from).unwrap_or_else(|| home.join("scan-test-folder"));
+            std::fs::create_dir_all(&dir)?;
+            checks::scan_test(&dir, &mut report)?;
+            println!("\n{}", report.markdown());
+            return Ok(report.passed());
+        }
         "search" => checks::search(&data, &mut report)?,
         "ai" => checks::ai(&home, &data, &mut report)?,
         "screen" => screen::run(&home, &data, start, &mut report)?,

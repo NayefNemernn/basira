@@ -407,6 +407,7 @@ impl View {
         if let Some((req, result)) = self.searcher.answer() {
             if req.text == self.search_text && !self.search_text.trim().is_empty() {
                 self.found = Some((req, result));
+                crate::measure::results_shown();
                 self.search_scroll = 0.0;
                 self.version += 1;
                 if matches!(ui.get_page().as_str(), "library" | "search") {
@@ -524,6 +525,11 @@ impl View {
         } else {
             ui.set_place("".into());
         }
+    }
+
+    /// A search is waiting to run or for its answer.
+    pub fn searching(&self) -> bool {
+        self.ask_at.is_some() || self.found.as_ref().is_none_or(|f| f.0.text != self.search_text)
     }
 
     pub fn search_changed(&mut self, ui: &App, text: &str) {

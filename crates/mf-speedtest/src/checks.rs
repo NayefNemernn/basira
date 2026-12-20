@@ -6,7 +6,7 @@ use image::RgbImage;
 use mf_core::engine::Engine;
 use mf_core::faces::FaceIndex;
 use mf_core::library::{KindFilter, Library};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const PREVIEWS: usize = 2_000;
@@ -146,4 +146,58 @@ pub fn ai(home: &Path, data: &Path, report: &mut Report) -> Outcome {
     report.add(measure("Opening and shrinking a 12 MP photo", ms(decode + shrink), "ms", None));
     report.add(measure("First scan, all AI, 2 faces per photo", 3600.0 / per_photo.as_secs_f64(), "photos per hour", None));
     Ok(())
+}
+
+/// Makes 500,000 empty files in 500 folders (once), then times listing them into a new library.
+pub fn scan_test(folder: &Path, report: &mut Report) -> Outcome {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::Arc;
+    let ready = folder.join(".ready");
+    if !ready.exists() {
+        println!("  Making 500,000 empty files in 500 folders. This happens once.");
+        for f in 0..500 {
+            let dir = folder.join(format!("Event {f:03}"));
+            std::fs::create_dir_all(&dir)?;
+            for i in 0..1000 {
+                std::fs::File::create(dir.join(format!("IMG_{i:04}.jpg")))?;
+            }
+        }
+        std::fs::write(&ready, "")?;
+    }
+    let dir = tempdir_in(folder.parent().unwrap_or(folder))?;
+    let mut lib = Library::create(&dir.join("library.db"), crate::PASSWORD)?;
+    let root = lib.add_root(folder, mf_core::drives::volume_id(folder))?;
+
+    let (peak, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+    let watcher = {
+        let (peak, stop) = (peak.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let me = sysinfo::get_current_pid().expect("own process id");
+            let mut system = sysinfo::System::new().expect("this computer's details");
+            while !stop.load(Ordering::Relaxed) {
+                system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[me]), false);
+                if let Some(p) = system.process(me) {
+                    peak.fetch_max(p.memory(), Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    };
+    let start = Instant::now();
+    let listed = mf_core::scan::list(&mut lib, root, &AtomicBool::new(false), &|_| {})?;
+    let took = start.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+    drop(lib);
+    let _ = std::fs::remove_dir_all(&dir);
+    report.fact("Files listed", listed.added);
+    report.add(measure("Listing 500,000 files", took.as_secs_f64(), "s", Some(300.0)));
+    report.add(measure("Most memory used while listing", peak.load(Ordering::Relaxed) as f64 / 1e6, "MB", Some(700.0)));
+    Ok(())
+}
+
+fn tempdir_in(parent: &Path) -> std::io::Result<PathBuf> {
+    let dir = parent.join(format!("scan-test-library-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
