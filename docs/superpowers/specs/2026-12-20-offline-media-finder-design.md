@@ -90,6 +90,11 @@ The user approved A, with Windows 10 or newer.
   - Person results say "Strong match" or "Possible match", never a percentage, which would look more certain than it is. [Call]
   - The timeline has year lines and shows the file count of the month under the pointer.
 - The menu stays at the top left and search at the top right. [User]
+- The unit's emblems are used quietly, never as full pasted logos. [User]
+  - All in one soft grey, from `assets/brand/`. No red, gold or green.
+  - The password screen shows the eagle mark above "الخلية الاعلامية" and "فرع الحماية والتدخل", the media cell drawing very faintly behind, and the other two emblems small and dim below.
+  - The menu has only the small eagle mark. The end of the library shows two emblems, dim. Nowhere else. [Call]
+- Titles are medium weight and size, and buttons are outlined, not solid white. [User: very quiet, professional]
 - Motion is under 0.2 seconds and can be turned off. No live blur or constant animation. Where looks and speed conflict, speed wins. [Call]
 - The large opening photo uses its own saved screen-size preview, made only for event covers, never the original file. Step 1 must include this screen in the speed test. [Call]
 
