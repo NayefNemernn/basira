@@ -310,6 +310,8 @@ impl Library {
                  taken_at INTEGER NOT NULL, date_source INTEGER NOT NULL,
                  state INTEGER NOT NULL, text TEXT NOT NULL DEFAULT '',
                  UNIQUE (root, rel));
+             CREATE TABLE IF NOT EXISTS previews (
+                 key INTEGER PRIMARY KEY, small BLOB, cover BLOB);
              CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
                  name, folder, text, content = '', contentless_delete = 1, prefix = '1 2 3',
                  tokenize = 'unicode61 remove_diacritics 2');",
@@ -366,11 +368,15 @@ impl Library {
             let (name, _) = split_rel(&e.rel);
             let size = i64::try_from(e.size).unwrap_or(i64::MAX);
             let state = state_code(if e.cloud_only { State::CloudOnly } else { State::Ok });
-            let old: Option<(i64, i64)> = tx
-                .prepare_cached("SELECT key, order_id FROM files WHERE root = ? AND rel = ?")?
-                .query_row(params![e.root, e.rel], |r| Ok((r.get(0)?, r.get(1)?)))
+            let old: Option<(i64, i64, i64, i64)> = tx
+                .prepare_cached("SELECT key, order_id, size, modified FROM files WHERE root = ? AND rel = ?")?
+                .query_row(params![e.root, e.rel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                 .optional()?;
-            if let Some((_, old_order)) = old {
+            if let Some((key, old_order, old_size, old_modified)) = old {
+                // An edited file needs new previews.
+                if old_size != size || old_modified != e.modified {
+                    tx.prepare_cached("DELETE FROM previews WHERE key = ?")?.execute([key])?;
+                }
                 unindex_words(&tx, old_order)?;
                 // The old order id is freed first, so a file whose date did not change keeps it.
                 tx.prepare_cached("UPDATE files SET order_id = -order_id WHERE order_id = ?")?
@@ -382,7 +388,7 @@ impl Library {
                 e.taken_at, source_code(e.date_source), state, e.text
             ];
             keys[i] = match old {
-                Some((key, _)) => {
+                Some((key, ..)) => {
                     tx.prepare_cached(
                         "UPDATE files SET order_id = ?1, root = ?2, rel = ?3, name = ?4, kind = ?5,
                          size = ?6, modified = ?7, taken_at = ?8, date_source = ?9, state = ?10,
@@ -430,6 +436,7 @@ impl Library {
             if let Some(order) = order {
                 unindex_words(&tx, order)?;
                 tx.prepare_cached("DELETE FROM files WHERE key = ?")?.execute([key])?;
+                tx.prepare_cached("DELETE FROM previews WHERE key = ?")?.execute([key])?;
             }
         }
         tx.commit()
@@ -504,6 +511,56 @@ impl Library {
         let root: String =
             self.db.query_row("SELECT path FROM roots WHERE id = ?", [row.root], |r| r.get(0))?;
         Ok(row.rel.split('/').fold(PathBuf::from(root), |path, part| path.join(part)))
+    }
+
+    pub fn put_preview(&mut self, key: i64, small: &[u8]) -> Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT INTO previews (key, small) VALUES (?, ?)
+                 ON CONFLICT (key) DO UPDATE SET small = excluded.small",
+            )?
+            .execute(params![key, small])?;
+        Ok(())
+    }
+
+    pub fn put_cover(&mut self, key: i64, cover: &[u8]) -> Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT INTO previews (key, cover) VALUES (?, ?)
+                 ON CONFLICT (key) DO UPDATE SET cover = excluded.cover",
+            )?
+            .execute(params![key, cover])?;
+        Ok(())
+    }
+
+    pub fn preview(&self, key: i64) -> Result<Option<Vec<u8>>> {
+        self.db
+            .prepare_cached("SELECT small FROM previews WHERE key = ?")?
+            .query_row([key], |r| r.get(0))
+            .optional()
+            .map(Option::flatten)
+    }
+
+    pub fn cover(&self, key: i64) -> Result<Option<Vec<u8>>> {
+        self.db
+            .prepare_cached("SELECT cover FROM previews WHERE key = ?")?
+            .query_row([key], |r| r.get(0))
+            .optional()
+            .map(Option::flatten)
+    }
+
+    /// Photos that still need a small preview, newest first. Skips files that could not be
+    /// read, files only in the cloud and files on drives that are not connected.
+    pub fn needs_preview(&self, limit: usize) -> Result<Vec<FileRow>> {
+        self.db
+            .prepare_cached(&format!(
+                "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
+                 LEFT JOIN previews p ON p.key = f.key
+                 WHERE f.kind = ?1 AND f.state = ?2 AND r.online AND p.small IS NULL
+                 ORDER BY f.order_id DESC LIMIT ?3"
+            ))?
+            .query_map(params![kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?
+            .collect()
     }
 
     pub fn count(&self) -> Result<u64> {

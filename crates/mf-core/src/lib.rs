@@ -8,4 +8,5 @@ pub mod faces;
 pub mod grid;
 pub mod library;
 pub mod picture;
+pub mod previews;
 pub mod scan;
