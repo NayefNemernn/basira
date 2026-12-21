@@ -1,6 +1,6 @@
 # Send to phone and Save to a folder: Design
 
-Date: 2026-12-21. Status: waiting for the user's approval.
+Date: 2026-12-21. Status: approved by the user on 2026-12-21. Three details were settled while planning, marked [Plan].
 
 Labels: **[User]** = the user said it. **[Call]** = our choice, open to correction. **[Test]** = unproven until tried.
 
@@ -40,12 +40,13 @@ Location:  [x] Remove the place and camera details from photos
 
 ```
    +-----------+     Scan with the phone's camera.
-   |  QR code  |     The phone must be on this Wi-Fi: OFFICE-2
+   |  QR code  |     The phone must be on the same Wi-Fi as this computer.
    +-----------+     Waiting for a phone...     9:42 left
 
                      [ Stop sending ]
 ```
 
+- The Wi-Fi's name is not shown: Windows and Mac only give it to apps that may see the computer's location. [Plan]
 - The phone needs no app. Its browser opens a page with small previews, 60 at a time, in Basira's black style. A tap opens a file large.
 - On the phone, one file is saved by pressing and holding it, or with **Save**. **Save all** gives one ZIP file. A web page cannot put many photos into the phone's gallery at once. [Test]
 - The panel shows "Phone connected" and how many files were sent.
@@ -68,7 +69,7 @@ Location:  [x] Remove the place and camera details from photos
 5. **Files are locked on the way.** Everything is encrypted before it leaves the computer. The key is in a part of the QR link that phones never send over the network. Someone else on the same Wi-Fi who records the traffic gets nothing readable. [Test]
    - Limit: a skilled attacker who can already change traffic on that Wi-Fi could replace the page itself. The computer's own hotspot, with only the phone on it, is the safest way, and the app recommends it.
 6. **Local network only.** Basira uses only private network addresses, never contacts the internet, and refuses to start if the computer has no private address.
-7. **Place and camera details are removed** from photos unless the user turns this off. Videos and documents are sent as they are, and the panel says so when some are included. [Call]
+7. **Place and camera details are removed** from photos unless the user turns this off. Videos and documents are sent as they are, and the panel says so when some are included. [Call] Photos that Basira cannot clean yet, such as HEIC from iPhones, are left out unless the user chooses to send them as they are. [Plan]
 8. **Settings has "Allow sending to phones"**, off until the user turns it on the first time. When it is off, the network part does not start at all. [Call]
 
 Once a file is on a phone, Basira cannot protect it or delete it. The panel says this in one line.
@@ -76,7 +77,7 @@ Once a file is on a phone, Basira cannot protect it or delete it. The panel says
 ## 4. Special files
 
 - **Drive not connected, or kept only in the cloud:** left out, and the panel says how many before anything is sent.
-- **RAW photos:** phones cannot show most of them. A full-size JPEG is sent, and in "Full quality" the original can also be saved.
+- **RAW photos:** phones cannot show most of them. A full-size JPEG is sent, and in "Full quality" the original can also be saved, unless place details are being removed. [Plan]
 - **Videos:** sent as they are. "Smaller" does not shrink videos in this version.
 - **Very large files:** above a limit, set after trying real phones, a file cannot go by QR code. The panel names how many, and offers "Save to a folder". Expected limit: about 500 MB for each file. [Test]
 - **Large selections:** at most 2,000 files for one QR code. A folder has no such limit. [Call]
