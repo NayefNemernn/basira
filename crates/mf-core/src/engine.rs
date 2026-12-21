@@ -19,7 +19,7 @@ const SAME_FACE: f32 = 0.3;
 const MIN_WIDTH: f32 = 24.0;
 
 /// A face in a picture. All positions are shares, 0 to 1, of the picture's width and height.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Face {
     pub x: f32,
     pub y: f32,
@@ -31,7 +31,7 @@ pub struct Face {
 }
 
 /// How carefully to look for faces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Look {
     /// At 640 pixels: quick, for a photo the user searches with.
     Once,

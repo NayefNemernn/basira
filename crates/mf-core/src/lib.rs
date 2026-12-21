@@ -6,6 +6,7 @@ pub mod drives;
 pub mod engine;
 pub mod faces;
 pub mod grid;
+pub mod helper;
 pub mod library;
 pub mod picture;
 pub mod previews;

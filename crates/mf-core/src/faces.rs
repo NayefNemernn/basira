@@ -37,7 +37,7 @@ pub struct FaceIndex {
 }
 
 /// Scales to length 1 and stores each number in one byte. `None` if there is nothing to compare.
-fn pack(v: &[f32; DIM]) -> Option<[i8; DIM]> {
+pub fn pack(v: &[f32; DIM]) -> Option<[i8; DIM]> {
     let len = v.iter().map(|x| x * x).sum::<f32>().sqrt();
     if !len.is_finite() || len < 1e-6 {
         return None;
