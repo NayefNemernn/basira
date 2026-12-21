@@ -336,6 +336,9 @@ impl Helper {
 fn start(command: &HelperCommand) -> io::Result<Running> {
     let mut c = Command::new(&command.program);
     c.args(&command.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // A Mac otherwise keeps about 150 MB of freed memory in each helper.
+    #[cfg(target_os = "macos")]
+    c.env("MallocLargeCache", "0");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

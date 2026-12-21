@@ -101,6 +101,8 @@ fn open(env: &Environment, file: &Path, threads: usize) -> Result<Session, Engin
             .with_intra_threads(threads)?
             // Waiting threads would otherwise keep a slow processor busy.
             .with_intra_op_spinning(false)?
+            // Memory for one photo is given back before the next.
+            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?
             .commit_from_file(file)
     };
     build().map_err(|_| EngineError::ModelDamaged(file.into()))

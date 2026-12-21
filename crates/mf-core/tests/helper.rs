@@ -118,3 +118,40 @@ fn arabic_and_long_paths() {
     std::fs::create_dir_all(&dir).unwrap();
     assert!(helper(&[]).ask(&small(copy(&dir, "صورة ١.jpg"))).small.unwrap().is_ok());
 }
+/// Private memory in MB, as Activity Monitor and Task Manager show it, and the most it ever was.
+/// Files that the computer holds once for all programs are not counted.
+#[cfg(target_os = "macos")]
+fn memory(id: u32) -> (f64, f64) {
+    let out = std::process::Command::new("vmmap").args(["-summary", &id.to_string()]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let read = |label: &str| {
+        let line = text.lines().find_map(|l| l.strip_prefix(label)).unwrap().trim();
+        let (n, unit) = line.split_at(line.len() - 1);
+        n.parse::<f64>().unwrap() * match unit { "G" => 1024.0, "M" => 1.0, _ => 1.0 / 1024.0 }
+    };
+    (read("Physical footprint:"), read("Physical footprint (peak):"))
+}
+#[cfg(target_os = "linux")]
+fn memory(id: u32) -> (f64, f64) {
+    let text = std::fs::read_to_string(format!("/proc/{id}/status")).unwrap();
+    let kb: f64 = text.lines().find_map(|l| l.strip_prefix("RssAnon:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap();
+    (kb / 1024.0, kb / 1024.0)
+}
+/// Two helpers and the app must stay under 700 MB together.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_busy_helper_stays_small() {
+    let mut h = helper(&[]);
+    let start = Instant::now();
+    for _ in 0..4 {
+        for n in ["a1.jpg", "a2.jpg", "b1.jpg", "crew.jpg"] {
+            let a = h.ask(&Ask { path: photo(n), small: true, faces: Some(Look::Twice), ..Ask::default() });
+            assert!(matches!(a.faces, Some(Ok(_))));
+        }
+    }
+    let took = start.elapsed();
+    // Other tests start helpers too: the busiest is this one.
+    let (now, most) = mf_core::helper::helper_ids().into_iter().map(memory).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    println!("{now:.0} MB now, {most:.0} MB at most, {took:?} for 16 photos");
+    assert!(now <= 230.0 && most <= 260.0, "{now:.0} MB now, {most:.0} MB at most");
+}
