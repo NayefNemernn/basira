@@ -74,3 +74,12 @@ fn whole_picture_keeps_its_shape() {
     };
     assert_eq!((img.size().width, img.size().height), (400, 267), "fits inside, not cropped");
 }
+#[test]
+fn a_tile_knows_the_shape_of_the_whole_picture() {
+    let (_d, path, keys) = library(1);
+    let mut cache = PreviewCache::new(path, PASSWORD.into(), 1);
+    wait(&mut cache, keys[0], 100, 100).unwrap();
+    let (img, shape) = cache.get_shaped(keys[0], 100, 100).unwrap();
+    assert_eq!((img.size().width, img.size().height), (100, 100));
+    assert!((shape.0 / shape.1 - 1.5).abs() < 0.02, "{shape:?}");
+}

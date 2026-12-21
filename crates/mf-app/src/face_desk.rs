@@ -10,7 +10,7 @@ use mf_core::people::{Edit, Person};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most faces one photo search returns.
 const MOST: usize = 5_000;
@@ -36,7 +36,7 @@ pub enum FaceAsk {
 pub enum FaceAnswer {
     /// Several faces were found, at these places. The user picks one with `Look`.
     Faces(Vec<[f32; 4]>),
-    /// The searched photo itself, as JPEG. Comes after `Faces` or `Found`.
+    /// The searched photo itself, as JPEG. Comes before `Faces` and after `Found`.
     Picture(Vec<u8>),
     NoFace,
     CannotOpen,
@@ -97,6 +97,8 @@ struct Slots {
     latest: u64,
     answers: Vec<(u64, FaceAnswer)>,
     stop: bool,
+    /// A correction is being saved right now.
+    correcting: bool,
 }
 
 type Shared = Arc<(Mutex<Slots>, Condvar)>;
@@ -120,6 +122,7 @@ impl FaceDesk {
             let mut desk = Desk { lib, store, levels, helper: helper.map(|c| Helper::new(c, PHOTO_LIMIT)), looked: Vec::new() };
             while let Some((n, ask)) = next(&inner, &mut desk) {
                 desk.answer(ask, &mut |a| slots(&inner).answers.push((n, a)));
+                slots(&inner).correcting = false;
             }
         });
         FaceDesk { shared }
@@ -137,6 +140,23 @@ impl FaceDesk {
         s.asked.push_back((n, ask));
         self.shared.1.notify_one();
         n
+    }
+
+    /// Waits until every correction asked for is saved, but not longer than `limit`: before the
+    /// program ends. Returns whether they are.
+    pub fn settle(&self, limit: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            let s = slots(&self.shared);
+            if !s.correcting && !s.asked.iter().any(|(_, a)| matches!(a, FaceAsk::Edit(_))) {
+                return true;
+            }
+            drop(s);
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The answers that arrived since the last call, with the number of their question.
@@ -160,6 +180,7 @@ fn next(shared: &Shared, desk: &mut Desk) -> Option<(u64, FaceAsk)> {
             s.asked.retain(|(_, a)| matches!(a, FaceAsk::Edit(_)));
         }
         if let Some(asked) = s.asked.pop_front() {
+            s.correcting = matches!(asked.1, FaceAsk::Edit(_));
             return Some(asked);
         }
         if s.stop {
@@ -243,7 +264,17 @@ fn photo(
             return Ok(());
         }
         [one] => say(FaceAnswer::Found(search(lib, store, levels, one)?)),
-        several => say(FaceAnswer::Faces(several.iter().map(place_of).collect())),
+        several => {
+            // The user picks a face in the picture, so it must be there first.
+            match helper.ask(&Ask { path: path.to_path_buf(), cover: true, ..Ask::default() }).cover {
+                Some(Ok(jpeg)) => {
+                    say(FaceAnswer::Picture(jpeg));
+                    say(FaceAnswer::Faces(several.iter().map(place_of).collect()));
+                }
+                _ => say(FaceAnswer::CannotOpen),
+            }
+            return Ok(());
+        }
     }
     // Shown beside the results, which need not wait for it.
     if let Some(Ok(jpeg)) = helper.ask(&Ask { path: path.to_path_buf(), cover: true, ..Ask::default() }).cover {

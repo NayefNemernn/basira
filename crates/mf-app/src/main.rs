@@ -2,18 +2,26 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use mf_app::ai_files;
+use mf_app::face_desk::FaceDesk;
 use mf_app::lock::{check_new, Problem};
 use mf_app::preview_cache::PreviewCache;
 use mf_app::settings::{space_warning, Settings};
+use mf_core::face_store::FaceStore;
+use mf_core::grouping::Levels;
+use mf_core::helper::HelperCommand;
 use mf_core::library::{Library, OpenError};
 use mf_core::worker::{Order, Worker};
+use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 slint::include_modules!();
 
+mod faces_page;
 mod library_view;
 mod measure;
 use library_view::View;
@@ -81,7 +89,7 @@ fn main() {
     ui.on_add_folder({
         let ui = ui.as_weak();
         move || {
-            pick_folder(ui.clone(), |ui, path| {
+            pick(ui.clone(), Pick::Folder, |ui, path| {
                 with_state(|s| {
                     if let Some(w) = &s.worker {
                         w.send(Order::AddRoot(path));
@@ -94,7 +102,7 @@ fn main() {
     ui.on_change_index_folder({
         let ui = ui.as_weak();
         move || {
-            pick_folder(ui.clone(), |ui, path| {
+            pick(ui.clone(), Pick::Folder, |ui, path| {
                 with_state(|s| {
                     s.settings.index_dir = path;
                     let _ = s.settings.save();
@@ -170,6 +178,33 @@ fn main() {
         let ui = ui.as_weak();
         move |k| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.kind_chosen(ui, k)) }
     });
+    ui.on_choose_photo({
+        let ui = ui.as_weak();
+        move || pick(ui.clone(), Pick::Photo, search_photo)
+    });
+    ui.on_pick_face({
+        let ui = ui.as_weak();
+        move |i| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.pick_face(ui, i.max(0) as usize)) }
+    });
+    ui.on_faces_slid({
+        let ui = ui.as_weak();
+        move || if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.faces_slid(ui)) }
+    });
+    // A picture dropped anywhere on the window is searched for.
+    ui.window().on_winit_window_event({
+        let ui = ui.as_weak();
+        move |_, event| {
+            if let WindowEvent::DroppedFile(path) = event {
+                let (ui, path) = (ui.clone(), path.clone());
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui.upgrade() {
+                        search_photo(ui, path);
+                    }
+                });
+            }
+            EventResult::Propagate
+        }
+    });
     ui.on_folder_first(|i| {
         with_state(|s| {
             let place = s.view.as_ref().and_then(|v| v.row_place(i.max(0) as usize));
@@ -215,8 +250,31 @@ fn main() {
     if let Err(e) = ui.run() {
         eprintln!("The window stopped: {e}");
     }
-    // The worker stops and finishes its current group of files before the app ends.
-    with_state(|s| s.worker = None);
+    // The worker stops and finishes its current group of files before the app ends, and
+    // corrections just made are saved.
+    with_state(|s| {
+        s.worker = None;
+        if let Some(v) = s.view.take() {
+            v.faces.settle();
+        }
+    });
+}
+
+/// Looks for the person in this photo. Does nothing while the library is locked.
+fn search_photo(ui: App, path: PathBuf) {
+    with_state(|s| {
+        if let Some(v) = &mut s.view {
+            v.search_photo(&ui, path);
+        }
+    });
+}
+
+/// This program started as a helper, if the AI files are there. Helpers of the scan give way to
+/// everything else.
+fn helper(low_priority: bool) -> Option<HelperCommand> {
+    let program = std::env::current_exe().ok()?;
+    let ai = ai_files::find(program.parent()?)?;
+    Some(HelperCommand::new(program, &ai, low_priority))
 }
 
 fn show_settings(ui: &App, settings: &Settings) {
@@ -257,9 +315,13 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                     let threads = if std::thread::available_parallelism().map_or(1, |n| n.get()) <= 2 { 1 } else { 2 };
                     let cache = PreviewCache::new(file.clone(), password.clone(), threads);
                     let searcher = mf_app::search_view::Searcher::start(file.clone(), password.clone());
-                    let view = View::new(&ui, lib, cache, searcher);
+                    let store: Arc<FaceStore> = Arc::default();
+                    let levels = Levels::DEFAULT;
+                    let desk = FaceDesk::start(file.clone(), password.clone(), store.clone(), helper(false), levels);
+                    let faces = faces_page::Faces::new(&ui, desk, levels);
+                    let view = View::new(&ui, lib, cache, searcher, faces);
                     with_state(|s| {
-                        s.worker = Some(Worker::start(file, password));
+                        s.worker = Some(Worker::start_with(file, password, store, helper(true)));
                         s.view = Some(view);
                     });
                     ui.set_first_run(false);
@@ -278,11 +340,26 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
     });
 }
 
-/// Shows the system's folder dialog without holding up the window, then gives the chosen
-/// folder to `then` on the display thread.
-fn pick_folder(ui: slint::Weak<App>, then: fn(App, PathBuf)) {
+#[derive(Clone, Copy)]
+enum Pick {
+    Folder,
+    Photo,
+}
+
+/// Shows the system's dialog without holding up the window, then gives what was chosen to
+/// `then` on the display thread.
+fn pick(ui: slint::Weak<App>, what: Pick, then: fn(App, PathBuf)) {
+    // Kinds that cannot be opened yet can still be chosen, so the app can say so.
+    const PHOTOS: [&str; 22] = [
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "cr2", "nef", "arw", "dng", "heic", "heif", "JPG", "JPEG",
+        "PNG", "CR2", "NEF", "ARW", "DNG", "HEIC",
+    ];
     std::thread::spawn(move || {
-        let picked = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder());
+        let dialog = rfd::AsyncFileDialog::new();
+        let picked = match what {
+            Pick::Folder => pollster::block_on(dialog.pick_folder()),
+            Pick::Photo => pollster::block_on(dialog.add_filter("Photos", &PHOTOS).pick_file()),
+        };
         if let Some(folder) = picked {
             let path = folder.path().to_path_buf();
             let _ = slint::invoke_from_event_loop(move || {
@@ -297,7 +374,7 @@ fn pick_folder(ui: slint::Weak<App>, then: fn(App, PathBuf)) {
 /// For checking the screens during development. MF_TRY_PASSWORD types a password and presses
 /// Open (or Create, with the same twice). MF_SCRIPT then runs steps separated by ";":
 /// add:FOLDER, wait-idle, wait-scan, sleep:MS, open-row:N, open-tile:N, scroll:PIXELS,
-/// panel:NAME, back, snap:FILE.png and quit.
+/// panel:NAME, back, faces:on, photo:FILE, wait-faces, pick-face:N, slide:0..1, snap:FILE.png and quit.
 fn dev_actions(ui: &App) {
     let try_password = std::env::var("MF_TRY_PASSWORD").ok();
     let script: Vec<String> = std::env::var("MF_SCRIPT")
@@ -364,6 +441,26 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                 ui.invoke_search_changed(arg.into());
             }
             "back" => ui.invoke_back(),
+            "faces" => with_state(|s| {
+                if let Some(w) = &s.worker {
+                    w.send(Order::Faces(arg == "on"));
+                }
+            }),
+            "photo" => {
+                measure::key_pressed();
+                search_photo(ui.clone_strong(), PathBuf::from(arg));
+            }
+            "wait-faces" => {
+                let done = progress.is_some_and(|p| p.step == mf_core::worker::Step::Idle && p.faces_total > 0 && p.faces_done >= p.faces_total);
+                if !done || with_state(|s| s.view.as_ref().is_some_and(|v| v.faces.busy())) {
+                    next = at;
+                }
+            }
+            "pick-face" => ui.invoke_pick_face(number as i32),
+            "slide" => {
+                ui.set_faces_slider(number);
+                ui.invoke_faces_slid();
+            }
             "begin" => measure::begin(arg),
             "end" => measure::end(),
             // Scrolls smoothly, 12 px every 16 ms, for the given milliseconds.

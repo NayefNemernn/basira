@@ -15,11 +15,12 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { index_dir: data_dir().join("Library"), motion: true }
+        Settings { index_dir: config_dir().join("Library"), motion: true }
     }
 }
 
-/// The folder for this app's settings. `MF_CONFIG_DIR` replaces it, for tests.
+/// The folder for this app's settings and, unless the user chose another, its library.
+/// `MF_CONFIG_DIR` replaces it, so that tests never touch the real one.
 pub fn config_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("MF_CONFIG_DIR") {
         return PathBuf::from(dir);

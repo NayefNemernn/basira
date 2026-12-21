@@ -1,0 +1,113 @@
+import { Theme, Link, Outlined, Corners, Slide } from "theme.slint";
+import { Words } from "text.slint";
+import { RowItem, Sizes } from "library.slint";
+
+// A heading between closed rows.
+export struct HeadItem { y: length, text: string, note: string }
+// A face in a picture.
+export struct FaceMark { index: int, x: length, y: length, w: length, h: length }
+
+// One closed row, as in the library.
+export component Strip inherits Rectangle {
+    in property <RowItem> item;
+    in property <length> strip-x;
+    in property <length> cell;
+    callback open();
+    height: Sizes.row;
+    Rectangle { y: 0px; height: 1px; background: Theme.line; }
+    if root.width >= 820px: Text { x: Theme.edge; y: 34px; width: 270px; text: item.title; color: #eeeeee; font-size: 21px; font-weight: 500; overflow: elide; }
+    if root.width >= 820px: Text { x: Theme.edge; y: 68px; width: 270px; text: item.sub; color: Theme.soft; font-size: 14px; overflow: elide; }
+    if root.width >= 820px: Text { x: Theme.edge; y: 92px; width: 270px; text: item.clue; color: Theme.dim; font-size: 13px; overflow: elide; }
+    for picture[i] in [item.p0, item.p1, item.p2, item.p3, item.p4]: Rectangle {
+        x: root.strip-x + i * root.cell; y: 20px; width: root.cell - 3px; height: Sizes.strip-tile-h;
+        background: i < item.shown ? #161616 : #0a0a0a; clip: true;
+        Image { source: picture; width: 100%; height: 100%; image-fit: ImageFit.cover; }
+    }
+    Rectangle {
+        x: root.strip-x + 5 * root.cell; y: 20px; width: root.cell - 3px; height: Sizes.strip-tile-h;
+        background: touch.has-hover ? #1c1c1c : #0d0d0d;
+        Text { text: item.more; color: #cfcfcf; font-size: 17px; font-weight: 500; }
+    }
+    touch := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open(); } }
+}
+
+export component Head inherits Rectangle {
+    in property <HeadItem> head;
+    height: 52px;
+    Text { x: Theme.edge; y: 14px; text: head.text; color: Theme.text; font-size: 19px; font-weight: 500; }
+    Text { x: Theme.edge + 296px; y: 18px; text: head.note; color: Theme.dim; font-size: 14px; }
+}
+
+// Search by photo: choosing a face, then the photos with that face.
+export component FacesPage inherits Rectangle {
+    in property <bool> choosing;
+    in property <image> picture;
+    in property <[FaceMark]> marks;
+    in property <bool> has-face;
+    in property <image> face;
+    in property <string> header;
+    in property <string> person-line;
+    in property <string> message;
+    in property <bool> has-results;
+    in-out property <float> slider;
+    in property <[HeadItem]> heads;
+    in property <[RowItem]> rows;
+    callback scrolled(length);
+    callback open-row(int);
+    callback pick-face(int);
+    callback slid();
+    callback open-person();
+    callback another();
+
+    clip: true;
+    private property <length> strip-x: root.width < 820px ? 16px : 332px;
+    private property <length> cell: (root.width - strip-x) / 6;
+
+    TouchArea { scroll-event(e) => { root.scrolled(-e.delta-y); accept } }
+
+    if !root.choosing: Rectangle {
+        clip: true;
+        for row in root.rows: Strip {
+            y: row.y; item: row; strip-x: root.strip-x; cell: root.cell;
+            open => { root.open-row(row.index); }
+        }
+        for head in root.heads: Head { y: head.y; head: head; }
+
+        // Drawn over the rows.
+        Rectangle {
+            y: 0px; height: 168px; background: Theme.black;
+            if root.has-face: Image { x: Theme.edge; y: 14px; width: 105px; height: 140px; source: root.face; image-fit: ImageFit.cover; }
+            Text { x: root.has-face ? 165px : Theme.edge; y: 16px; text: Words.search-by-photo; color: Theme.text; font-size: 28px; font-weight: 500; }
+            Text { x: root.has-face ? 165px : Theme.edge; y: 58px; width: root.width - self.x - 330px; text: root.header; color: Theme.soft; font-size: 15px; overflow: elide; }
+            if root.person-line != "": Link { x: root.has-face ? 165px : Theme.edge; y: 80px; width: self.min-width; text: root.person-line; clicked => { root.open-person(); } }
+            Link { x: root.has-face ? 165px : Theme.edge; y: 116px; width: self.min-width; text: Words.another-photo; clicked => { root.another(); } }
+            if root.has-results: Slide {
+                x: root.width - self.width - Theme.edge; y: 22px; width: 260px;
+                value <=> root.slider;
+                slid => { root.slid(); }
+            }
+            if root.has-results: Text { x: root.width - 260px - Theme.edge; y: 58px; text: Words.fewer-surer; color: Theme.dim; font-size: 13px; }
+            if root.has-results: Text { x: root.width - self.width - Theme.edge; y: 58px; text: Words.more-less-sure; color: Theme.dim; font-size: 13px; }
+        }
+        if root.message != "": Text {
+            x: Theme.edge; y: 190px; width: min(root.width - 2 * Theme.edge, 760px);
+            text: root.message; color: Theme.text; font-size: 22px; wrap: word-wrap;
+        }
+    }
+
+    if root.choosing: Rectangle {
+        Text { x: Theme.edge; y: 14px; text: Words.who; color: Theme.text; font-size: 28px; font-weight: 500; }
+        Link { x: root.width - Theme.edge - self.min-width; y: 16px; width: self.min-width; text: Words.another-photo; clicked => { root.another(); } }
+        // The same frame as CHOICE in faces_page.rs.
+        Rectangle {
+            x: Theme.edge; y: 64px; width: root.width - 2 * Theme.edge; height: root.height - 80px;
+            Image { source: root.picture; width: 100%; height: 100%; image-fit: ImageFit.contain; }
+            for mark in root.marks: Rectangle {
+                x: mark.x; y: mark.y; width: mark.w; height: mark.h;
+                background: pick.has-hover ? #ffffff33 : #00000000;
+                Corners { }
+                pick := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.pick-face(mark.index); } }
+            }
+        }
+    }
+}

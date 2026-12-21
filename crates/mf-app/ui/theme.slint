@@ -53,3 +53,33 @@ export component Link inherits Rectangle {
     }
     touch := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
 }
+
+// Thin white corners around a face.
+export component Corners inherits Rectangle {
+    private property <length> arm: clamp(min(root.width, root.height) * 0.28, 4px, 26px);
+    private property <length> t: 2px;
+    for right in [false, true]: Rectangle {
+        for low in [false, true]: Rectangle {
+            Rectangle { x: right ? parent.width - self.width : 0px; y: low ? parent.height - self.height : 0px; width: root.arm; height: root.t; background: #ffffff; }
+            Rectangle { x: right ? parent.width - self.width : 0px; y: low ? parent.height - self.height : 0px; width: root.t; height: root.arm; background: #ffffff; }
+        }
+    }
+}
+
+// A thin line with a handle, from 0 to 1.
+export component Slide inherits Rectangle {
+    in-out property <float> value;
+    callback slid();
+    height: 32px;
+    function to(x: length) {
+        root.value = clamp(x / root.width, 0, 1);
+        root.slid();
+    }
+    Rectangle { height: 1px; background: #777777; }
+    Rectangle { x: root.value * (root.width - self.width); width: 5px; height: 20px; background: touch.has-hover || touch.pressed ? #ffffff : #d0d0d0; }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.to(self.mouse-x); } }
+        moved => { if self.pressed { root.to(self.mouse-x); } }
+    }
+}

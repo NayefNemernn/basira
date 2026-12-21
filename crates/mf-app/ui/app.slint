@@ -7,8 +7,9 @@ import { GroupPage, TileItem } from "group.slint";
 import { PhotoPage, Fact } from "photo.slint";
 import { BottomBar, YearMark } from "scanline.slint";
 import { SearchPage } from "search.slint";
+import { FacesPage, HeadItem, FaceMark } from "faces.slint";
 
-export { Words, Sizes, RowItem, TileItem, Fact, YearMark }
+export { Words, Sizes, RowItem, TileItem, Fact, YearMark, HeadItem, FaceMark }
 
 // A panel that slides over the right side, with a fine line on its left.
 component SidePanel inherits Rectangle {
@@ -34,7 +35,7 @@ export component App inherits Window {
     min-height: 560px;
     default-font-size: 16px;
 
-    // "lock", "library", "group" or "photo".
+    // "lock", "library", "search", "faces", "group" or "photo".
     in-out property <string> page: "lock";
     in property <bool> first-run;
     in property <bool> lock-busy;
@@ -60,10 +61,33 @@ export component App inherits Window {
     in property <string> group-title;
     in property <string> group-sub;
     in property <[TileItem]> tiles;
+    in property <string> group-back;
     // Photo page
     in property <image> photo;
     in property <string> photo-name;
     in property <[Fact]> photo-facts;
+    in property <bool> photo-marked;
+    in property <length> photo-fx;
+    in property <length> photo-fy;
+    in property <length> photo-fw;
+    in property <length> photo-fh;
+    // Search by photo
+    in property <bool> faces-choosing;
+    in property <image> faces-picture;
+    in property <[FaceMark]> faces-marks;
+    in property <bool> faces-has-face;
+    in property <image> faces-face;
+    in property <string> faces-header;
+    in property <string> faces-person-line;
+    in property <string> faces-message;
+    in property <bool> faces-has-results;
+    in-out property <float> faces-slider: 1;
+    in property <[HeadItem]> faces-heads;
+    in property <[RowItem]> faces-rows;
+    callback choose-photo();
+    callback pick-face(int);
+    callback faces-slid();
+    callback open-matched-person();
     // Bottom bar
     in property <string> place;
     in property <bool> paused;
@@ -100,6 +124,8 @@ export component App inherits Window {
     callback toggle-motion();
     callback lock-now();
 
+    private property <length> search-width: min(380px, root.width - 278px - 12px - (root.width < 1100px ? 105px : 160px) - 410px);
+
     public function clear-lock() { lock.clear(); }
 
     if root.page != "lock": Rectangle {
@@ -121,8 +147,8 @@ export component App inherits Window {
             // The search box from the mockup.
             Rectangle {
                 x: 200px + 78px; y: 16px; height: 40px;
-                width: min(380px, root.width - 278px - 560px);
-                visible: self.width > 160px;
+                width: root.search-width;
+                visible: root.search-width > 160px;
                 border-width: 1px;
                 border-color: search-box.has-focus ? #bbbbbb : #555555;
                 background: #050505;
@@ -133,6 +159,12 @@ export component App inherits Window {
                     color: Theme.text; font-size: 15px; vertical-alignment: center; single-line: true;
                     edited => { root.search-changed(self.text); }
                 }
+            }
+            Outlined {
+                x: 278px + (root.search-width > 160px ? root.search-width + 12px : 0px); y: 16px;
+                width: self.min-width;
+                text: root.width < 1100px ? Words.by-photo : Words.search-by-photo;
+                clicked => { root.choose-photo(); }
             }
             HorizontalLayout {
                 padding-right: Theme.edge;
@@ -171,9 +203,30 @@ export component App inherits Window {
                 kind-chosen(i) => { root.kind-chosen(i); }
                 folder-first(i) => { root.folder-first(i); }
             }
+            if root.page == "faces": FacesPage {
+                choosing: root.faces-choosing;
+                picture: root.faces-picture;
+                marks: root.faces-marks;
+                has-face: root.faces-has-face;
+                face: root.faces-face;
+                header: root.faces-header;
+                person-line: root.faces-person-line;
+                message: root.faces-message;
+                has-results: root.faces-has-results;
+                slider <=> root.faces-slider;
+                heads: root.faces-heads;
+                rows: root.faces-rows;
+                scrolled(d) => { root.scrolled(d); }
+                open-row(i) => { root.open-row(i); }
+                pick-face(i) => { root.pick-face(i); }
+                slid => { root.faces-slid(); }
+                open-person => { root.open-matched-person(); }
+                another => { root.choose-photo(); }
+            }
             if root.page == "group": GroupPage {
                 title: root.group-title;
                 sub: root.group-sub;
+                back-text: root.group-back;
                 tiles: root.tiles;
                 scrolled(d) => { root.scrolled(d); }
                 open-tile(i) => { root.open-tile(i); }
@@ -211,6 +264,11 @@ export component App inherits Window {
             picture: root.photo;
             name: root.photo-name;
             facts: root.photo-facts;
+            marked: root.photo-marked;
+            fx: root.photo-fx;
+            fy: root.photo-fy;
+            fw: root.photo-fw;
+            fh: root.photo-fh;
             back => { root.back(); }
             step(d) => { root.step(d); }
             init => { self.focus(); }

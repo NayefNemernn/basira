@@ -1,6 +1,8 @@
 //! Fills the library, group and photo pages from the library, drawing only what is visible.
 
 use crate::{App, Fact, RowItem, TileItem, YearMark};
+use crate::faces_page::Faces;
+use mf_app::faces_view::corners;
 use mf_app::preview_cache::PreviewCache;
 use mf_app::search_view::{SearchRequest, SearchResult, Searcher};
 use mf_core::library::KindFilter;
@@ -17,8 +19,8 @@ use std::rc::Rc;
 // The same sizes as Sizes in library.slint.
 const COVER: f64 = 446.0;
 const ROWS_TOP: f64 = 470.0;
-const ROW: f64 = 153.0;
-const END: f64 = 150.0;
+pub(crate) const ROW: f64 = 153.0;
+pub(crate) const END: f64 = 150.0;
 const SEARCH_TOP: f64 = 84.0;
 /// Results appear this long after the last key press.
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -82,7 +84,7 @@ pub fn count_text(n: u64) -> String {
     out
 }
 
-fn plural(n: u64, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", count_text(n), if n == 1 { one } else { many })
 }
 
@@ -136,7 +138,7 @@ fn note(f: &FileRow) -> &'static str {
 }
 
 /// Changes only the entries that differ, and the length when needed.
-fn update<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
+pub(crate) fn update<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
     while model.row_count() > new.len() {
         model.remove(model.row_count() - 1);
     }
@@ -153,12 +155,17 @@ struct Group {
     row: ClosedRow,
     count: usize,
     files: HashMap<usize, Vec<FileRow>>,
+    /// Only these files, with the face looked for, instead of the whole row.
+    matches: Option<Vec<(FileRow, [f32; 4])>>,
     scroll: f64,
+    /// The page the group was opened from.
+    from: SharedString,
 }
 
 pub struct View {
-    lib: Library,
-    cache: PreviewCache,
+    pub(crate) lib: Library,
+    pub(crate) cache: PreviewCache,
+    pub(crate) faces: Faces,
     rows: HashMap<usize, Vec<ClosedRow>>,
     row_count: usize,
     scroll: f64,
@@ -166,7 +173,7 @@ pub struct View {
     photo: Option<usize>,
     months: Vec<(i64, u64)>,
     drawn: Option<(SharedString, i64, i64, u32, u32, u64)>,
-    version: u64,
+    pub(crate) version: u64,
     last_changed: u64,
     row_model: Rc<VecModel<RowItem>>,
     tile_model: Rc<VecModel<TileItem>>,
@@ -195,7 +202,7 @@ fn kind_filter(i: i32) -> KindFilter {
 }
 
 impl View {
-    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher) -> View {
+    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher, faces: Faces) -> View {
         let search_model = Rc::new(VecModel::default());
         ui.set_search_rows(ModelRc::from(search_model.clone()));
         let row_model = Rc::new(VecModel::default());
@@ -209,6 +216,7 @@ impl View {
         let mut view = View {
             lib,
             cache,
+            faces,
             rows: HashMap::new(),
             row_count: 0,
             scroll: 0.0,
@@ -284,12 +292,20 @@ impl View {
 
     fn file(&mut self, i: usize) -> Option<FileRow> {
         let g = self.group.as_mut()?;
+        if let Some(m) = &g.matches {
+            return m.get(i).map(|f| f.0.clone());
+        }
         let page = i / FILE_PAGE;
         if !g.files.contains_key(&page) {
             let files = row_files(&self.lib, &g.row, page * FILE_PAGE, FILE_PAGE).unwrap_or_default();
             g.files.insert(page, files);
         }
         g.files.get(&page)?.get(i % FILE_PAGE).cloned()
+    }
+
+    /// Where the face looked for is in the group's file, as shares of the picture.
+    fn face_place(&self, i: usize) -> Option<[f32; 4]> {
+        Some(self.group.as_ref()?.matches.as_ref()?.get(i)?.1)
     }
 
     fn library_height(&self) -> f64 {
@@ -308,6 +324,7 @@ impl View {
                 let most = (SEARCH_TOP + rows as f64 * ROW + END - view_h).max(0.0);
                 self.search_scroll = (self.search_scroll + by as f64).clamp(0.0, most);
             }
+            "faces" => self.faces.scrolled(by as f64, view_h),
             "group" => {
                 let width = ui.get_page_width() - 2.0 * EDGE;
                 if let Some(g) = &mut self.group {
@@ -321,15 +338,28 @@ impl View {
     }
 
     pub fn open_row(&mut self, ui: &App, i: usize) {
+        if ui.get_page() == "faces" {
+            if let Some(m) = self.faces.row(i) {
+                self.open_group(ui, m.row, Some(m.files));
+            }
+            return;
+        }
         let row = if ui.get_page() == "search" {
             self.found.as_ref().and_then(|f| f.1.rows.get(i).cloned())
         } else {
             self.row(i)
         };
         let Some(row) = row else { return };
+        self.open_group(ui, row, None);
+    }
+
+    pub(crate) fn open_group(&mut self, ui: &App, row: ClosedRow, matches: Option<Vec<(FileRow, [f32; 4])>>) {
         ui.set_group_title(row.title.clone().into());
         ui.set_group_sub(format!("{} · {}", date_span(row.first, row.last), counts(&row)).into());
-        self.group = Some(Group { count: total(&row) as usize, row, files: HashMap::new(), scroll: 0.0 });
+        let from = ui.get_page();
+        ui.set_group_back(if from == "library" { "Library" } else { "Back to results" }.into());
+        let count = matches.as_ref().map_or(total(&row) as usize, Vec::len);
+        self.group = Some(Group { count, row, files: HashMap::new(), matches, scroll: 0.0, from });
         ui.set_page("group".into());
         self.draw(ui);
     }
@@ -353,9 +383,14 @@ impl View {
     pub fn back(&mut self, ui: &App) {
         match ui.get_page().as_str() {
             "photo" => ui.set_page("group".into()),
-            "group" if self.found.is_some() && !self.search_text.trim().is_empty() => {
-                self.group = None;
-                ui.set_page("search".into());
+            "group" => {
+                let from = self.group.take().map_or("library".into(), |g| g.from);
+                let gone = match from.as_str() {
+                    "search" => self.found.is_none() || self.search_text.trim().is_empty(),
+                    "faces" => !self.faces.is_open(),
+                    _ => false,
+                };
+                ui.set_page(if gone { "library".into() } else { from });
             }
             _ => {
                 self.group = None;
@@ -410,10 +445,13 @@ impl View {
                 crate::measure::results_shown();
                 self.search_scroll = 0.0;
                 self.version += 1;
-                if matches!(ui.get_page().as_str(), "library" | "search") {
+                if matches!(ui.get_page().as_str(), "library" | "search" | "faces") {
                     ui.set_page("search".into());
                 }
             }
+        }
+        if self.faces.tick(ui) {
+            self.version += 1;
         }
         let arrived = self.cache.collect();
         let page = ui.get_page();
@@ -421,6 +459,7 @@ impl View {
             "group" => self.group.as_ref().map_or(0.0, |g| g.scroll),
             "photo" => self.photo.unwrap_or(0) as f64,
             "search" => self.search_scroll,
+            "faces" => self.faces.scroll(),
             _ => self.scroll,
         };
         let now = (page, scroll as i64, 0, ui.get_page_width() as u32, ui.get_page_height() as u32, self.version);
@@ -446,6 +485,9 @@ impl View {
             self.version += 1;
         }
         self.scanning = scanning;
+        if self.faces.progress(p) {
+            self.version += 1;
+        }
         self.checked = checked;
         ui.set_paused(p.paused);
         ui.set_scanning(p.step != Step::Idle);
@@ -474,12 +516,14 @@ impl View {
             "group" => self.draw_group(w, h, &px),
             "photo" => self.draw_photo(ui, &px),
             "search" => self.draw_search(ui, w, h, &px),
+            "faces" => self.draw_faces(ui, w, h, &px),
             _ => {}
         }
         let scroll = match page.as_str() {
             "group" => self.group.as_ref().map_or(0.0, |g| g.scroll),
             "photo" => self.photo.unwrap_or(0) as f64,
             "search" => self.search_scroll,
+            "faces" => self.faces.scroll(),
             _ => self.scroll,
         };
         self.drawn = Some((page, scroll as i64, 0, w as u32, h as u32, self.version));
@@ -559,7 +603,7 @@ impl View {
         Some((row.root, row.folder.clone()))
     }
 
-    fn strip(&mut self, i: usize, row: &ClosedRow, y: f64, w: f32, px: &dyn Fn(f32) -> u32) -> RowItem {
+    pub(crate) fn strip(&mut self, i: usize, row: &ClosedRow, y: f64, w: f32, px: &dyn Fn(f32) -> u32) -> RowItem {
         let strip_x = if w < 820.0 { 16.0 } else { 332.0 };
         let tile_w = (w - strip_x) / 6.0 - 3.0;
         let mut pictures: Vec<Image> =
@@ -623,7 +667,11 @@ impl View {
         for t in tiles {
             let Some(f) = self.file(t.index) else { continue };
             let is_photo = f.kind == Kind::Photo;
-            let picture = if is_photo { self.cache.get(f.key, px(t.w), px(t.h)).unwrap_or_default() } else { Image::default() };
+            let shaped = if is_photo { self.cache.get_shaped(f.key, px(t.w), px(t.h)) } else { None };
+            // The marks come with the picture, never before it.
+            let mark = shaped.as_ref().and_then(|(_, shape)| corners(self.face_place(t.index)?, *shape, (t.w, t.h), true));
+            let [fx, fy, fw, fh] = mark.unwrap_or_default();
+            let picture = shaped.map(|p| p.0).unwrap_or_default();
             items.push(TileItem {
                 index: t.index as i32,
                 x: t.x,
@@ -637,6 +685,11 @@ impl View {
                 info: format!("{} · {} · {}", f.name, date_time(f.taken_at), size_text(f.size)).into(),
                 note: note(&f).into(),
                 dim: f.state == State::Offline,
+                marked: mark.is_some(),
+                fx,
+                fy,
+                fw,
+                fh,
             });
         }
         update(&self.tile_model, items);
@@ -646,11 +699,22 @@ impl View {
         let Some(f) = self.photo.and_then(|i| self.file(i)) else { return };
         let aside = (ui.get_page_width() * 0.34).min(380.0);
         let (w, h) = (ui.get_page_width() - aside - 48.0, ui.window().size().to_logical(ui.window().scale_factor()).height - 48.0);
+        let place = self.photo.and_then(|i| self.face_place(i));
+        let mut mark = None;
         if let Some(img) = self.cache.get_whole(f.key, px(w), px(h)) {
+            let size = img.size();
+            mark = place.and_then(|p| corners(p, (size.width as f32, size.height as f32), (w, h), false));
             ui.set_photo(img);
-        } else if let Some(img) = self.cache.get(f.key, px(w), px(h)) {
+        } else if let Some((img, shape)) = self.cache.get_shaped(f.key, px(w), px(h)) {
+            mark = place.and_then(|p| corners(p, shape, (w, h), true));
             ui.set_photo(img);
         }
+        let [fx, fy, fw, fh] = mark.unwrap_or_default();
+        ui.set_photo_marked(mark.is_some());
+        ui.set_photo_fx(fx);
+        ui.set_photo_fy(fy);
+        ui.set_photo_fw(fw);
+        ui.set_photo_fh(fh);
         let root = self.lib.roots().unwrap_or_default().into_iter().find(|r| r.id == f.root);
         let folder = self.lib.full_path(&f).ok().and_then(|p| p.parent().map(|p| p.display().to_string())).unwrap_or_default();
         let drive = match &root {

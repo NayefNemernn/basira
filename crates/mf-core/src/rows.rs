@@ -232,14 +232,18 @@ pub fn library_rows(lib: &Library, offset: usize, count: usize) -> Result<Vec<Cl
         .collect()
 }
 
+/// The row a file belongs to: its added folder, folder and month.
+pub fn row_key(f: &FileRow) -> (i64, String, i64) {
+    (f.root, split_rel(&f.rel).1.to_string(), month_key(f.taken_at))
+}
+
 /// Groups search results into rows the same way, keeping their order (newest first).
 pub fn rows_from(hits: Vec<FileRow>) -> Vec<ClosedRow> {
     let mut rows: Vec<ClosedRow> = Vec::new();
     let mut photos: Vec<Vec<(i64, i64)>> = Vec::new();
     let mut at: HashMap<(i64, String, i64), usize> = HashMap::new();
     for hit in hits {
-        let folder = split_rel(&hit.rel).1.to_string();
-        let month = month_key(hit.taken_at);
+        let (_, folder, month) = row_key(&hit);
         let i = *at.entry((hit.root, folder.clone(), month)).or_insert_with(|| {
             rows.push(ClosedRow {
                 root: hit.root,

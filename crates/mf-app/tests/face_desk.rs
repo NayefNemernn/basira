@@ -179,3 +179,12 @@ fn searched_photo_is_not_kept() {
     assert!(found(&desk, id).files.is_empty());
     assert_eq!((place.lib().count().unwrap(), place.lib().face_counts().unwrap(), place.store.len()), before);
 }
+#[test]
+fn closing_waits_for_corrections() {
+    let place = Place::new(&["a1.jpg"]);
+    let desk = place.desk();
+    let person = place.lib().people(true).unwrap()[0].id;
+    for i in 0..30 { desk.ask(FaceAsk::Edit(Edit::Name(person, format!("name {i}")))); }
+    assert!(desk.settle(Duration::from_secs(10)));
+    assert_eq!(place.lib().people(true).unwrap()[0].name, "name 29");
+}

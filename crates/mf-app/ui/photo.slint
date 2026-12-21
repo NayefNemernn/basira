@@ -1,4 +1,4 @@
-import { Theme, Link, Outlined } from "theme.slint";
+import { Theme, Link, Outlined, Corners } from "theme.slint";
 import { Words } from "text.slint";
 
 export struct Fact { label: string, value: string }
@@ -7,6 +7,12 @@ export component PhotoPage inherits Rectangle {
     in property <image> picture;
     in property <string> name;
     in property <[Fact]> facts;
+    // Corner marks around the matched face, inside the picture frame.
+    in property <bool> marked;
+    in property <length> fx;
+    in property <length> fy;
+    in property <length> fw;
+    in property <length> fh;
     callback back();
     callback step(int);
 
@@ -16,6 +22,7 @@ export component PhotoPage inherits Rectangle {
     Rectangle {
         width: root.width - root.aside; x: 0px;
         Image { width: parent.width - 48px; height: parent.height - 48px; source: root.picture; image-fit: ImageFit.contain; }
+        if root.marked: Corners { x: 24px + root.fx; y: 24px + root.fy; width: root.fw; height: root.fh; }
         TouchArea { scroll-event(e) => { root.step(e.delta-y < 0 ? 1 : -1); accept } }
     }
     Rectangle {

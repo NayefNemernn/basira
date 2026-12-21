@@ -13,6 +13,8 @@ pub const KEEP: usize = 100;
 const WAITING: usize = 60;
 
 type Pixels = SharedPixelBuffer<Rgb8Pixel>;
+/// A picture ready to draw, and the size of the whole picture it was cut from.
+type Fitted = (Pixels, (f32, f32));
 
 /// A file's preview at the size in screen pixels it is drawn at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -49,11 +51,11 @@ impl Drop for Counted {
 }
 
 pub struct PreviewCache {
-    ready: HashMap<Want, (Image, u64)>,
+    ready: HashMap<Want, (Image, u64, (f32, f32))>,
     asked: HashSet<Want>,
     missing: HashSet<Want>,
     queue: Queue,
-    done: mpsc::Receiver<(Want, Option<Pixels>)>,
+    done: mpsc::Receiver<(Want, Option<Fitted>)>,
     tick: u64,
     stop: Arc<std::sync::atomic::AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -75,7 +77,7 @@ impl Drop for PreviewCache {
 
 /// Crops a picture to the shape of the tile, keeping the middle, and shrinks it to exactly
 /// `w` by `h`.
-fn fit(jpeg: &[u8], w: u32, h: u32) -> Option<Pixels> {
+fn fit(jpeg: &[u8], w: u32, h: u32) -> Option<Fitted> {
     let img = image::load_from_memory(jpeg).ok()?.into_rgb8();
     let (iw, ih) = img.dimensions();
     let (cw, ch) = if iw as u64 * h as u64 > ih as u64 * w as u64 {
@@ -86,17 +88,17 @@ fn fit(jpeg: &[u8], w: u32, h: u32) -> Option<Pixels> {
     let (cw, ch) = (cw.clamp(1, iw), ch.clamp(1, ih));
     let crop = image::imageops::crop_imm(&img, (iw - cw) / 2, (ih - ch) / 2, cw, ch).to_image();
     let img = image::imageops::resize(&crop, w, h, image::imageops::FilterType::Triangle);
-    Some(Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()))
+    Some((Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()), (iw as f32, ih as f32)))
 }
 
 /// Shrinks or enlarges a picture to fit inside `w` by `h`, keeping its shape.
-fn inside(jpeg: &[u8], w: u32, h: u32) -> Option<Pixels> {
+fn inside(jpeg: &[u8], w: u32, h: u32) -> Option<Fitted> {
     let img = image::load_from_memory(jpeg).ok()?.into_rgb8();
     let (iw, ih) = (img.width().max(1) as f64, img.height().max(1) as f64);
     let scale = (w as f64 / iw).min(h as f64 / ih);
     let (nw, nh) = (((iw * scale).round() as u32).max(1), ((ih * scale).round() as u32).max(1));
     let img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
-    Some(Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()))
+    Some((Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()), (iw as f32, ih as f32)))
 }
 
 impl PreviewCache {
@@ -158,23 +160,28 @@ impl PreviewCache {
 
     /// The small preview at this size in screen pixels if it is ready. Otherwise asks for it.
     pub fn get(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
+        self.get_shaped(key, w, h).map(|p| p.0)
+    }
+
+    /// Like `get`, with the size of the whole picture, to know what was cropped away.
+    pub fn get_shaped(&mut self, key: i64, w: u32, h: u32) -> Option<(Image, (f32, f32))> {
         self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: false, whole: false })
     }
 
     /// The whole picture inside this size: the cover, else the original, else the small preview.
     pub fn get_whole(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
-        self.fetch(Want { key, w: w.clamp(1, 8000), h: h.clamp(1, 8000), cover: true, whole: true })
+        self.fetch(Want { key, w: w.clamp(1, 8000), h: h.clamp(1, 8000), cover: true, whole: true }).map(|p| p.0)
     }
 
     /// Like `get`, from the large cover when there is one.
     pub fn get_cover(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
-        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: true, whole: false })
+        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: true, whole: false }).map(|p| p.0)
     }
 
-    fn fetch(&mut self, want: Want) -> Option<Image> {
-        if let Some((img, used)) = self.ready.get_mut(&want) {
+    fn fetch(&mut self, want: Want) -> Option<(Image, (f32, f32))> {
+        if let Some((img, used, shape)) = self.ready.get_mut(&want) {
             *used = self.tick;
-            return Some(img.clone());
+            return Some((img.clone(), *shape));
         }
         if self.missing.contains(&want) || !self.asked.insert(want) {
             return None;
@@ -196,8 +203,8 @@ impl PreviewCache {
         while let Ok((want, pixels)) = self.done.try_recv() {
             self.asked.remove(&want);
             match pixels {
-                Some(p) => {
-                    self.ready.insert(want, (Image::from_rgb8(p), self.tick));
+                Some((p, shape)) => {
+                    self.ready.insert(want, (Image::from_rgb8(p), self.tick, shape));
                     any = true;
                 }
                 None => {
@@ -206,7 +213,7 @@ impl PreviewCache {
             }
         }
         while self.ready.len() > KEEP {
-            let Some(old) = self.ready.iter().min_by_key(|(_, (_, used))| *used).map(|(w, _)| *w) else { break };
+            let Some(old) = self.ready.iter().min_by_key(|(_, (_, used, _))| *used).map(|(w, _)| *w) else { break };
             self.ready.remove(&old);
         }
         any
