@@ -1,4 +1,4 @@
-use mf_app::settings::{free_space, Settings};
+use mf_app::settings::{app_folder, free_space, Settings};
 use std::sync::Mutex;
 
 // Tests change one environment variable, so they take turns.
@@ -33,4 +33,17 @@ fn free_space_is_known() {
     let d = tempfile::tempdir().unwrap();
     assert!(free_space(d.path()).is_some_and(|n| n > 0));
     assert_eq!(free_space(&d.path().join("missing")), None);
+}
+#[test]
+fn new_installs_use_the_basira_folder() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(app_folder(d.path()), d.path().join("Basira"));
+}
+#[test]
+fn an_older_media_finder_folder_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("Media Finder")).unwrap();
+    assert_eq!(app_folder(d.path()), d.path().join("Media Finder"), "earlier settings and library stay found");
+    std::fs::create_dir(d.path().join("Basira")).unwrap();
+    assert_eq!(app_folder(d.path()), d.path().join("Basira"));
 }

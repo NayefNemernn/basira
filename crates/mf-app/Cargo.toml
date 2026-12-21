@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "media-finder"
+name = "basira"
 path = "src/main.rs"
 
 [lib]

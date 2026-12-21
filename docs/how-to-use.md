@@ -1,12 +1,12 @@
-# Media Finder: how to use
+# Basira: how to use
 
 This is the first working version. It finds and shows your photos, videos and documents
 by date and by name. It works fully offline: nothing is ever sent anywhere.
 
 ## Start
 
-1. Unzip `Media-Finder.zip` anywhere, for example on the Desktop.
-2. Open the folder and double-click **Media Finder.exe**.
+1. Unzip `Basira.zip` anywhere, for example on the Desktop.
+2. Open the folder and double-click **Basira.exe**.
 3. Windows may say it protected your PC, because the app is new and not signed yet.
    Click **More info**, then **Run anyway**.
 

@@ -1,4 +1,4 @@
-//! Search index, face search and photo grid for the offline media finder.
+//! Search index, face search and photo grid for Basira, the offline media finder.
 
 pub mod background;
 pub mod dates;

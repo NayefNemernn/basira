@@ -38,7 +38,15 @@ fn data_dir() -> PathBuf {
     } else {
         std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local").join("share"))
     };
-    base.join("Media Finder")
+    app_folder(&base)
+}
+
+/// This app's own folder inside `base`. The app was first called Media Finder: a computer that
+/// already has that folder, and no Basira folder, keeps using it, so its library is still found.
+pub fn app_folder(base: &Path) -> PathBuf {
+    let new = base.join("Basira");
+    let old = base.join("Media Finder");
+    if !new.exists() && old.is_dir() { old } else { new }
 }
 
 impl Settings {
