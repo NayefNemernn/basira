@@ -1,0 +1,175 @@
+import { Theme, Link, Outlined, Corners } from "theme.slint";
+import { Words } from "text.slint";
+import { RowItem } from "library.slint";
+import { Strip, Head, HeadItem } from "faces.slint";
+
+// A person: a poster on the People page, or a small one in the search results.
+export struct PosterItem { index: int, x: length, y: length, w: length, h: length, picture: image, name: string, named: bool, count: string, chosen: bool }
+// One face, to answer or to choose.
+export struct FaceTile { index: int, x: length, y: length, w: length, h: length, picture: image, chosen: bool }
+
+component Chosen inherits Rectangle {
+    border-width: 3px; border-color: #ffffff; background: #ffffff22;
+}
+
+export component PeoplePage inherits Rectangle {
+    in property <[PosterItem]> posters;
+    in property <bool> everyone;
+    in property <bool> selecting;
+    in property <int> chosen;
+    in property <string> message;
+    callback scrolled(length);
+    callback open(int);
+    callback toggle-everyone();
+    callback toggle-selecting();
+    callback join();
+
+    clip: true;
+    TouchArea { scroll-event(e) => { root.scrolled(-e.delta-y); accept } }
+
+    // The same top as PEOPLE_TOP in people_page.rs.
+    Rectangle {
+        x: Theme.edge; y: 100px; width: parent.width - 2 * Theme.edge; height: parent.height - 100px;
+        clip: true;
+        for p in root.posters: Rectangle {
+            x: p.x; y: p.y; width: p.w; height: p.h; clip: true;
+            background: #111111;
+            Image { source: p.picture; width: 100%; height: 100%; image-fit: ImageFit.cover; opacity: touch.has-hover ? 0.8 : 1; }
+            Rectangle {
+                y: parent.height - self.height; height: 130px;
+                background: @linear-gradient(0deg, #000000dd 0%, #00000000 100%);
+                Text { x: 18px; y: 58px; width: parent.width - 36px; text: p.name; color: p.named ? #ffffff : #b4b4b4; font-size: 22px; font-weight: 500; overflow: elide; }
+                Text { x: 18px; y: 90px; text: p.count; color: #dddddd; font-size: 14px; }
+            }
+            if p.chosen: Chosen { }
+            touch := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open(p.index); } }
+        }
+    }
+
+    Text { x: Theme.edge; y: 14px; text: Words.people; color: Theme.text; font-size: 34px; font-weight: 500; }
+    Text { x: Theme.edge; y: 64px; text: root.selecting ? Words.choose-people-line : Words.people-line; color: Theme.soft; font-size: 15px; }
+    HorizontalLayout {
+        x: root.width - self.width - Theme.edge; y: 18px; height: 40px; width: self.preferred-width;
+        spacing: 24px;
+        if root.selecting && root.chosen >= 2: Outlined { text: Words.same-person; clicked => { root.join(); } }
+        if !root.selecting: Link { y: 4px; text: root.everyone ? Words.show-main : Words.show-everyone; clicked => { root.toggle-everyone(); } }
+        Link { y: 4px; text: root.selecting ? Words.cancel : Words.choose-several; clicked => { root.toggle-selecting(); } }
+    }
+    if root.message != "": Text {
+        x: Theme.edge; y: 130px; width: min(root.width - 2 * Theme.edge, 760px);
+        text: root.message; color: Theme.text; font-size: 22px; wrap: word-wrap;
+    }
+}
+
+export component PersonPage inherits Rectangle {
+    in property <string> back-text;
+    in property <length> hero-y;
+    in property <image> portrait;
+    in property <string> name;
+    in property <string> count;
+    in-out property <bool> naming;
+    in property <bool> can-confirm;
+    in property <bool> selecting;
+    in property <int> chosen;
+    in property <[HeadItem]> heads;
+    in property <[FaceTile]> unsure;
+    in property <[FaceTile]> faces;
+    in property <[RowItem]> rows;
+    callback scrolled(length);
+    callback back();
+    callback name-given(string);
+    callback answer(int, bool);
+    callback see-unsure(int);
+    callback toggle-selecting();
+    callback choose(int);
+    callback not-this();
+    callback new-person();
+    callback all-correct();
+    callback open-row(int);
+
+    clip: true;
+    private property <length> strip-x: root.width < 820px ? 16px : 332px;
+    private property <length> cell: (root.width - strip-x) / 6;
+
+    TouchArea { scroll-event(e) => { root.scrolled(-e.delta-y); accept } }
+
+    // The same height as HERO in people_page.rs.
+    if root.hero-y > -300px: Rectangle {
+        y: root.hero-y; height: 300px;
+        Image { x: root.width - self.width - Theme.edge; y: 10px; width: 204px; height: 272px; source: root.portrait; image-fit: ImageFit.cover; }
+        Link { x: Theme.edge; y: 14px; width: self.min-width; text: root.back-text; clicked => { root.back(); } }
+        if !root.naming: Text {
+            x: Theme.edge; y: 86px; width: min(self.preferred-width, root.width - 330px);
+            text: root.name == "" ? Words.add-name : root.name;
+            color: root.name == "" ? Theme.soft : Theme.text; font-size: 44px; font-weight: 500; overflow: elide;
+            TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.naming = true; } }
+        }
+        if root.naming: Rectangle {
+            x: Theme.edge; y: 86px; width: min(520px, root.width - 330px); height: 56px;
+            border-width: 1px; border-color: Theme.frame-focus; background: Theme.field;
+            field := TextInput {
+                x: 14px; width: parent.width - 28px;
+                text: root.name;
+                color: Theme.text; font-size: 28px; vertical-alignment: center; single-line: true;
+                accepted => { root.naming = false; root.name-given(self.text); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { root.naming = false; return accept; }
+                    reject
+                }
+            }
+            init => { field.focus(); field.select-all(); }
+        }
+        if root.naming: Text { x: Theme.edge; y: 152px; text: Words.name-help; color: Theme.dim; font-size: 13px; }
+        if !root.naming: Text { x: Theme.edge; y: 150px; text: root.count; color: Theme.soft; font-size: 16px; }
+        HorizontalLayout {
+            x: Theme.edge; y: 210px; height: 40px; width: self.preferred-width;
+            spacing: 14px;
+            Outlined { text: root.selecting ? Words.cancel : Words.choose-photos; clicked => { root.toggle-selecting(); } }
+            if !root.selecting && root.can-confirm: Outlined { text: Words.all-correct; clicked => { root.all-correct(); } }
+            if root.selecting && root.chosen > 0: Outlined { text: Words.not-this-person; clicked => { root.not-this(); } }
+            if root.selecting && root.chosen > 0: Outlined { text: Words.make-new-person; clicked => { root.new-person(); } }
+        }
+    }
+    for head in root.heads: Head { y: head.y; head: head; }
+    for f in root.unsure: Rectangle {
+        x: f.x; y: f.y; width: f.w; height: f.h + 44px;
+        Rectangle {
+            y: 0px; height: f.h; background: #161616; clip: true;
+            Image { source: f.picture; width: 100%; height: 100%; image-fit: ImageFit.cover; }
+            TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.see-unsure(f.index); } }
+        }
+        Outlined { x: 0px; y: f.h + 4px; width: (parent.width - 3px) / 2; text: Words.yes; clicked => { root.answer(f.index, true); } }
+        Outlined { x: (parent.width + 3px) / 2; y: f.h + 4px; width: (parent.width - 3px) / 2; text: Words.no; clicked => { root.answer(f.index, false); } }
+    }
+    for f in root.faces: Rectangle {
+        x: f.x; y: f.y; width: f.w; height: f.h; background: #161616; clip: true;
+        Image { source: f.picture; width: 100%; height: 100%; image-fit: ImageFit.cover; }
+        if f.chosen: Chosen { }
+        TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.choose(f.index); } }
+    }
+    for row in root.rows: Strip {
+        y: row.y; item: row; strip-x: root.strip-x; cell: root.cell;
+        open => { root.open-row(row.index); }
+    }
+}
+
+// A question in the middle of the window, with its answers.
+export component Question inherits Rectangle {
+    in property <string> text;
+    in property <[string]> answers;
+    callback answered(int);
+    background: #000000bb;
+    TouchArea { }
+    Rectangle {
+        width: min(620px, root.width - 60px); height: box.preferred-height;
+        background: Theme.panel; border-width: 1px; border-color: #444444;
+        box := VerticalLayout {
+            padding: 30px; spacing: 26px;
+            Text { text: root.text; color: Theme.text; font-size: 20px; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: start; spacing: 12px;
+                for a[i] in root.answers: Outlined { text: a; clicked => { root.answered(i); } }
+            }
+        }
+    }
+}

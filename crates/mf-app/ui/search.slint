@@ -1,6 +1,7 @@
 import { Theme, Link } from "theme.slint";
 import { Words } from "text.slint";
 import { RowItem, Sizes } from "library.slint";
+import { PosterItem } from "people.slint";
 
 export component SearchPage inherits Rectangle {
     in property <string> header;
@@ -8,6 +9,8 @@ export component SearchPage inherits Rectangle {
     in property <int> kind;
     in property <bool> scanning;
     in property <[RowItem]> rows;
+    in property <[PosterItem]> people;
+    callback open-person(int);
     callback scrolled(length);
     callback open-row(int);
     callback kind-chosen(int);
@@ -41,6 +44,15 @@ export component SearchPage inherits Rectangle {
             text: Words.folder-first;
             clicked => { root.folder-first(row.index); }
         }
+    }
+
+    for p in root.people: Rectangle {
+        x: p.x; y: p.y; width: p.w; height: p.h;
+        background: person.has-hover ? #141414 : #00000000;
+        Rectangle { x: 0px; width: parent.height * 3 / 4; background: #111111; Image { source: p.picture; width: 100%; height: 100%; image-fit: ImageFit.cover; } }
+        Text { x: parent.height * 3 / 4 + 14px; y: 24px; width: parent.width - self.x; text: p.name; color: Theme.text; font-size: 17px; font-weight: 500; overflow: elide; }
+        Text { x: parent.height * 3 / 4 + 14px; y: 48px; text: p.count; color: Theme.soft; font-size: 13px; }
+        person := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open-person(p.index); } }
     }
 
     // Header: kind choices and how much has been checked. Drawn over the rows.

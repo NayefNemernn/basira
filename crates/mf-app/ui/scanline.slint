@@ -10,6 +10,8 @@ export component BottomBar inherits Rectangle {
     in property <bool> paused;
     in property <bool> scanning;
     in property <[float]> months;
+    // The months of the person on the page.
+    in property <[bool]> lit;
     in property <[YearMark]> years;
     in property <float> cursor;
     callback pause();
@@ -37,7 +39,7 @@ export component BottomBar inherits Rectangle {
         for size[i] in root.months: Rectangle {
             x: i * parent.width / max(1, root.months.length); y: parent.height - self.height;
             width: max(1px, parent.width / max(1, root.months.length) - 1px); height: size * 44px;
-            background: #6a6a6a;
+            background: root.lit.length == 0 ? #6a6a6a : (i < root.lit.length && root.lit[i] ? #ffffff : #3a3a3a);
         }
         if root.months.length > 0: Rectangle { x: root.cursor * parent.width; y: 0px; width: 1px; height: parent.height; background: white; }
         TouchArea {

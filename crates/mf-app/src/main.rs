@@ -24,6 +24,7 @@ slint::include_modules!();
 mod faces_page;
 mod library_view;
 mod measure;
+mod people_page;
 use library_view::View;
 
 /// What the window keeps while it is open. It lives on the display thread only.
@@ -190,6 +191,32 @@ fn main() {
         let ui = ui.as_weak();
         move || if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.faces_slid(ui)) }
     });
+    // Connects a button of the People pages to its part of the view.
+    macro_rules! on {
+        ($on:ident, |$v:ident, $ui:ident $(, $arg:ident)*| $call:expr) => {
+            ui.$on({
+                let ui = ui.as_weak();
+                move |$($arg),*| if let Some(ui) = ui.upgrade() { on_view(&ui, |$v, $ui| $call) }
+            })
+        };
+    }
+    on!(on_open_people, |v, ui| v.open_people(ui));
+    on!(on_open_poster, |v, ui, i| v.open_poster(ui, i.max(0) as usize));
+    on!(on_people_toggle_everyone, |v, ui| v.toggle_everyone(ui));
+    on!(on_people_toggle_selecting, |v, ui| v.toggle_selecting(ui));
+    on!(on_people_join, |v, ui| v.join_people(ui));
+    on!(on_person_named, |v, ui, name| v.name_person(ui, &name));
+    on!(on_person_answer, |v, ui, i, yes| v.answer_unsure(ui, i.max(0) as usize, yes));
+    on!(on_person_see_unsure, |v, ui, i| v.see_unsure(ui, i.max(0) as usize));
+    on!(on_person_toggle_selecting, |v, ui| v.toggle_selecting(ui));
+    on!(on_person_choose, |v, ui, i| v.choose_face(ui, i.max(0) as usize));
+    on!(on_person_not_this, |v, ui| v.move_chosen(ui, false));
+    on!(on_person_new, |v, ui| v.move_chosen(ui, true));
+    on!(on_person_all_correct, |v, ui| v.all_correct(ui));
+    on!(on_question_answered, |v, ui, i| v.question_answered(ui, i.max(0) as usize));
+    on!(on_undo, |v, ui| v.undo(ui));
+    on!(on_open_found_person, |v, ui, i| v.open_found_person(ui, i.max(0) as usize));
+    on!(on_open_matched_person, |v, ui| v.open_matched_person(ui));
     // A picture dropped anywhere on the window is searched for.
     ui.window().on_winit_window_event({
         let ui = ui.as_weak();
@@ -230,7 +257,17 @@ fn main() {
     let frames = slint::Timer::default();
     frames.start(slint::TimerMode::Repeated, Duration::from_millis(30), {
         let ui = ui.as_weak();
-        move || if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.tick(ui)) }
+        move || if let Some(ui) = ui.upgrade() { {
+            with_state(|s| {
+                let Some(v) = &mut s.view else { return };
+                v.tick(&ui);
+                if v.people.take_corrected() {
+                    if let Some(w) = &s.worker {
+                        w.send(Order::People);
+                    }
+                }
+            })
+        } }
     });
     let seconds = slint::Timer::default();
     seconds.start(slint::TimerMode::Repeated, Duration::from_secs(1), {
@@ -255,7 +292,7 @@ fn main() {
     with_state(|s| {
         s.worker = None;
         if let Some(v) = s.view.take() {
-            v.faces.settle();
+            v.settle();
         }
     });
 }
@@ -318,8 +355,7 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                     let store: Arc<FaceStore> = Arc::default();
                     let levels = Levels::DEFAULT;
                     let desk = FaceDesk::start(file.clone(), password.clone(), store.clone(), helper(false), levels);
-                    let faces = faces_page::Faces::new(&ui, desk, levels);
-                    let view = View::new(&ui, lib, cache, searcher, faces);
+                    let view = View::new(&ui, lib, cache, searcher, desk, levels);
                     with_state(|s| {
                         s.worker = Some(Worker::start_with(file, password, store, helper(true)));
                         s.view = Some(view);
@@ -374,7 +410,8 @@ fn pick(ui: slint::Weak<App>, what: Pick, then: fn(App, PathBuf)) {
 /// For checking the screens during development. MF_TRY_PASSWORD types a password and presses
 /// Open (or Create, with the same twice). MF_SCRIPT then runs steps separated by ";":
 /// add:FOLDER, wait-idle, wait-scan, sleep:MS, open-row:N, open-tile:N, scroll:PIXELS,
-/// panel:NAME, back, faces:on, photo:FILE, wait-faces, pick-face:N, slide:0..1, snap:FILE.png and quit.
+/// panel:NAME, back, faces:on, photo:FILE, wait-faces, pick-face:N, slide:0..1, wait-answers,
+/// the steps of the People pages below, snap:FILE.png and quit.
 fn dev_actions(ui: &App) {
     let try_password = std::env::var("MF_TRY_PASSWORD").ok();
     let script: Vec<String> = std::env::var("MF_SCRIPT")
@@ -406,6 +443,9 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
         let number = arg.parse::<f32>().unwrap_or(0.0);
         let mut next = at + 1;
         let progress = with_state(|s| s.worker.as_ref().map(Worker::progress));
+        if std::env::var_os("MF_SCRIPT_LOG").is_some() {
+            eprintln!("{:?} {step} {:?}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() % 1000), progress.as_ref().map(|p| (p.step, p.scans, p.faces_done, p.faces_total)));
+        }
         match what {
             "add" => with_state(|s| {
                 if let Some(w) = &s.worker {
@@ -457,6 +497,27 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                 }
             }
             "pick-face" => ui.invoke_pick_face(number as i32),
+            "wait-answers" => {
+                if with_state(|s| s.view.as_ref().is_some_and(|v| v.people.busy())) {
+                    next = at;
+                }
+            }
+            "people" => ui.invoke_open_people(),
+            "everyone" => ui.invoke_people_toggle_everyone(),
+            "several" => ui.invoke_people_toggle_selecting(),
+            "poster" => ui.invoke_open_poster(number as i32),
+            "join" => ui.invoke_people_join(),
+            "name" => ui.invoke_person_named(arg.into()),
+            "yes" => ui.invoke_person_answer(number as i32, true),
+            "no" => ui.invoke_person_answer(number as i32, false),
+            "choose-photos" => ui.invoke_person_toggle_selecting(),
+            "choose" => ui.invoke_person_choose(number as i32),
+            "not-this" => ui.invoke_person_not_this(),
+            "new-person" => ui.invoke_person_new(),
+            "all-correct" => ui.invoke_person_all_correct(),
+            "question" => ui.invoke_question_answered(number as i32),
+            "undo" => ui.invoke_undo(),
+            "matched-person" => ui.invoke_open_matched_person(),
             "slide" => {
                 ui.set_faces_slider(number);
                 ui.invoke_faces_slid();

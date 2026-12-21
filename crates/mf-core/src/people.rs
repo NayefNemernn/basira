@@ -403,6 +403,16 @@ impl Library {
         Ok(found)
     }
 
+    /// The face that shows a person best, to stand in for a portrait.
+    pub fn best_face(&self, person: i64) -> Result<Option<StoredFace>> {
+        self.connection()
+            .prepare_cached(&format!(
+                "SELECT {FACE_COLUMNS} FROM faces WHERE person = ? ORDER BY sure DESC, score * min(w * h, 0.1) DESC LIMIT 1"
+            ))?
+            .query_row([person], face_row)
+            .optional()
+    }
+
     pub(crate) fn put_picture(&mut self, person: i64, face: i64, picture: &[u8]) -> Result<()> {
         // Only if the face is still this person's: a correction may have come in between.
         self.connection().execute(

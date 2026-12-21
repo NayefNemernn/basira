@@ -3,7 +3,9 @@
 use crate::library_view::{plural, update, View, END, ROW};
 use crate::{App, FaceMark, HeadItem, RowItem, Words};
 use mf_app::face_desk::{FaceAnswer, FaceAsk, FaceDesk, PhotoResult};
+use image::RgbImage;
 use mf_app::faces_view::{corners, split, MatchRow};
+use mf_app::preview_cache::around_face;
 use mf_core::grouping::Levels;
 use mf_core::worker::{Progress, Step};
 use slint::{ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
@@ -42,8 +44,8 @@ struct PhotoSearch {
     asked: u64,
     waiting: bool,
     retry: Option<Instant>,
-    decoding: Option<Receiver<Option<Pixels>>>,
-    picture: Option<Pixels>,
+    decoding: Option<Receiver<Option<RgbImage>>>,
+    picture: Option<RgbImage>,
     /// The face looked for, cut out once at the size it is drawn at.
     face: Option<((u32, u32), Image)>,
     /// The faces to choose from, and the one looked for.
@@ -60,7 +62,7 @@ struct PhotoSearch {
 }
 
 pub struct Faces {
-    desk: FaceDesk,
+    desk: Rc<FaceDesk>,
     levels: Levels,
     search: Option<PhotoSearch>,
     scanning: bool,
@@ -73,7 +75,7 @@ pub struct Faces {
 }
 
 impl Faces {
-    pub fn new(ui: &App, desk: FaceDesk, levels: Levels) -> Faces {
+    pub fn new(ui: &App, desk: Rc<FaceDesk>, levels: Levels) -> Faces {
         let (rows, heads, marks) = (Rc::new(VecModel::default()), Rc::new(VecModel::default()), Rc::new(VecModel::default()));
         ui.set_faces_rows(ModelRc::from(rows.clone()));
         ui.set_faces_heads(ModelRc::from(heads.clone()));
@@ -81,9 +83,9 @@ impl Faces {
         Faces { desk, levels, search: None, scanning: false, found: 0, checked: 1.0, rows, heads, marks }
     }
 
-    /// Waits for corrections to be saved, before the program ends.
-    pub fn settle(&self) {
-        self.desk.settle(Duration::from_secs(5));
+    /// The person most of the best matches belong to.
+    pub fn matched_person(&self) -> Option<i64> {
+        Some(self.search.as_ref()?.result.as_ref()?.person.as_ref()?.id)
     }
 
     pub fn is_open(&self) -> bool {
@@ -158,27 +160,25 @@ impl Faces {
     }
 
     /// Takes in the desk's answers. Returns whether the page changed.
-    pub fn tick(&mut self, ui: &App) -> bool {
+    pub fn tick(&mut self, ui: &App, answers: &[(u64, FaceAnswer)]) -> bool {
         // The searched photo is let go of as soon as its page is left.
-        if self.search.is_some() && !matches!(ui.get_page().as_str(), "faces" | "group" | "photo") {
+        if self.search.is_some() && !matches!(ui.get_page().as_str(), "faces" | "group" | "photo" | "person") {
             self.search = None;
             ui.set_faces_picture(Image::default());
             ui.set_faces_face(Image::default());
         }
         let mut changed = false;
         let mut sort = false;
-        let answers = self.desk.answers();
         let (scanning, found) = (self.scanning, self.found);
         if let Some(s) = &mut self.search {
-            for (_, answer) in answers.into_iter().filter(|(n, _)| *n == s.asked) {
+            for (_, answer) in answers.iter().filter(|(n, _)| *n == s.asked).cloned() {
                 changed = true;
                 match answer {
                     FaceAnswer::Picture(jpeg) => {
                         // Read away from the display thread.
                         let (send, get) = channel();
                         std::thread::spawn(move || {
-                            let img = image::load_from_memory(&jpeg).ok().map(|i| i.into_rgb8());
-                            let _ = send.send(img.map(|i| Pixels::clone_from_slice(i.as_raw(), i.width(), i.height())));
+                            let _ = send.send(image::load_from_memory(&jpeg).ok().map(|i| i.into_rgb8()));
                         });
                         s.decoding = Some(get);
                     }
@@ -250,27 +250,6 @@ fn files(rows: &[MatchRow]) -> u64 {
     rows.iter().map(|r| r.files.len() as u64).sum()
 }
 
-/// The face with a little around it, 3 wide by 4 high.
-fn cut_face(picture: &Pixels, place: [f32; 4], w: u32, h: u32) -> Option<Image> {
-    let (pw, ph) = (picture.width(), picture.height());
-    if pw == 0 || ph == 0 {
-        return None;
-    }
-    let (cx, cy) = ((place[0] + place[2] / 2.0) * pw as f32, (place[1] + place[3] / 2.0) * ph as f32);
-    let high = (place[3] * ph as f32 * 1.7).max(place[2] * pw as f32 * 1.7 * 4.0 / 3.0).min(ph as f32).min(pw as f32 * 4.0 / 3.0);
-    let wide = high * 3.0 / 4.0;
-    let x = (cx - wide / 2.0).clamp(0.0, (pw as f32 - wide).max(0.0)) as u32;
-    let y = (cy - high / 2.0).clamp(0.0, (ph as f32 - high).max(0.0)) as u32;
-    let (cw, ch) = ((wide as u32).clamp(1, pw - x), (high as u32).clamp(1, ph - y));
-    let pixels = picture.as_slice();
-    let crop = image::RgbImage::from_fn(cw, ch, |i, j| {
-        let p = pixels[((y + j) * pw + x + i) as usize];
-        image::Rgb([p.r, p.g, p.b])
-    });
-    let small = image::imageops::resize(&crop, w, h, image::imageops::FilterType::Triangle);
-    Some(Image::from_rgb8(Pixels::clone_from_slice(small.as_raw(), w, h)))
-}
-
 impl View {
     pub fn search_photo(&mut self, ui: &App, path: PathBuf) {
         ui.set_faces_slider(1.0);
@@ -307,7 +286,7 @@ impl View {
         ui.set_faces_choosing(choosing);
         if choosing {
             let Some(p) = &s.picture else { return };
-            ui.set_faces_picture(Image::from_rgb8(p.clone()));
+            ui.set_faces_picture(Image::from_rgb8(Pixels::clone_from_slice(p.as_raw(), p.width(), p.height())));
             let (shape, frame) = ((p.width() as f32, p.height() as f32), (w - 72.0, h - 80.0));
             let marks = s.places.iter().enumerate().filter_map(|(i, place)| {
                 let [x, y, w, h] = corners(*place, shape, frame, false)?;
@@ -320,8 +299,8 @@ impl View {
         let place = s.chosen.and_then(|i| s.places.get(i).copied()).or(s.result.as_ref().map(|r| r.place));
         let size = (px(105.0), px(140.0));
         if s.face.as_ref().is_none_or(|f| f.0 != size) {
-            let cut = place.zip(s.picture.as_ref()).and_then(|(place, p)| cut_face(p, place, size.0, size.1));
-            s.face = cut.map(|img| (size, img));
+            let cut = place.zip(s.picture.as_ref()).map(|(place, p)| around_face(p, place, size.0, size.1));
+            s.face = cut.map(|c| (size, Image::from_rgb8(Pixels::clone_from_slice(c.as_raw(), size.0, size.1))));
             ui.set_faces_has_face(s.face.is_some());
             if let Some((_, img)) = &s.face {
                 ui.set_faces_face(img.clone());
@@ -368,14 +347,14 @@ impl View {
             y += HEAD;
             for m in rows {
                 if y > TOP - ROW && y < h as f64 {
-                    wanted.push((index, m.row.clone(), y));
+                    wanted.push((index, m.clone(), y));
                 }
                 y += ROW;
                 index += 1;
             }
         }
         update(&f.heads, heads);
-        let items = wanted.into_iter().map(|(i, row, y)| self.strip(i, &row, y, w, px)).collect();
+        let items = wanted.into_iter().map(|(i, m, y)| self.strip(i, &m.row, &m.files, y, w, px)).collect();
         update(&self.faces.rows, items);
     }
 }

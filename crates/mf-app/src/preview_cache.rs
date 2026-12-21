@@ -23,13 +23,73 @@ struct Want {
     w: u32,
     h: u32,
     cover: bool,
-    /// The whole picture inside w × h, not cropped to fill it.
-    whole: bool,
-    /// The point the crop is around, in thousandths of the picture: its middle, or a face.
-    around: (u16, u16),
+    cut: Cut,
 }
 
-const MIDDLE: (u16, u16) = (500, 500);
+/// Which part of the picture is drawn. Places are in thousandths of the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Cut {
+    /// Cropped to fill w × h around a point: the middle, or a face.
+    Around(u16, u16),
+    /// The whole picture inside w × h.
+    Whole,
+    /// Only a face and a little around it.
+    Face([u16; 4]),
+    /// A person's portrait. `key` is the person; the number changes with the portrait.
+    Person(i64),
+}
+
+const MIDDLE: Cut = Cut::Around(500, 500);
+
+/// A face with a little around it, in the shape of `w` by `h`, at exactly that size.
+pub fn around_face(img: &image::RgbImage, place: [f32; 4], w: u32, h: u32) -> image::RgbImage {
+    let (pw, ph) = (img.width().max(1) as f32, img.height().max(1) as f32);
+    let shape = w as f32 / h.max(1) as f32;
+    let high = (place[3] * ph).max(place[2] * pw / shape) * 1.7;
+    let high = high.min(ph).min(pw / shape).max(1.0);
+    let wide = high * shape;
+    let x = ((place[0] + place[2] / 2.0) * pw - wide / 2.0).clamp(0.0, (pw - wide).max(0.0)) as u32;
+    let y = ((place[1] + place[3] / 2.0) * ph - high / 2.0).clamp(0.0, (ph - high).max(0.0)) as u32;
+    let crop = image::imageops::crop_imm(img, x, y, (wide as u32).max(1), (high as u32).max(1)).to_image();
+    image::imageops::resize(&crop, w.max(1), h.max(1), image::imageops::FilterType::Triangle)
+}
+
+fn face_only(jpeg: &[u8], place: [f32; 4], w: u32, h: u32) -> Option<Fitted> {
+    let img = image::load_from_memory(jpeg).ok()?.into_rgb8();
+    let cut = around_face(&img, place, w, h);
+    Some((Pixels::clone_from_slice(cut.as_raw(), w, h), (img.width() as f32, img.height() as f32)))
+}
+
+fn thousandth(share: f32) -> u16 {
+    (share * 1000.0).clamp(0.0, 1000.0) as u16
+}
+
+/// Reads and cuts one picture. `None` if there is none yet.
+fn make(lib: &Library, want: &Want) -> Option<Fitted> {
+    if let Cut::Person(_) = want.cut {
+        if let Some(picture) = lib.person_picture(want.key).ok()? {
+            return fit(&picture, want.w, want.h, (500, 500));
+        }
+        // No portrait yet: the best face there is, from its small preview.
+        let face = lib.best_face(want.key).ok()??;
+        return face_only(&lib.preview(face.file).ok()??, face.place, want.w, want.h);
+    }
+    let cover = if want.cover { lib.cover(want.key).ok().flatten() } else { None };
+    // For the photo screen, the original read at screen size beats a small preview.
+    let original = || {
+        let file = lib.get(want.key).ok()??;
+        mf_core::previews::make_cover(&lib.full_path(&file).ok()?).ok()
+    };
+    let large = matches!(want.cut, Cut::Whole | Cut::Face(_)) && want.cover;
+    let original = if large && cover.is_none() { original() } else { None };
+    let bytes = cover.or(original).or_else(|| lib.preview(want.key).ok().flatten())?;
+    match want.cut {
+        Cut::Whole => inside(&bytes, want.w, want.h),
+        Cut::Face(p) => face_only(&bytes, p.map(|n| n as f32 / 1000.0), want.w, want.h),
+        Cut::Around(x, y) => fit(&bytes, want.w, want.h, (x, y)),
+        Cut::Person(_) => None,
+    }
+}
 
 type Queue = Arc<(Mutex<Vec<Want>>, Condvar)>;
 
@@ -135,17 +195,7 @@ impl PreviewCache {
                             }
                         }
                     };
-                    let bytes = lib.as_ref().and_then(|lib| {
-                        let cover = if want.cover { lib.cover(want.key).ok().flatten() } else { None };
-                        // For the photo screen, the original read at screen size beats a small preview.
-                        let original = || {
-                            let file = lib.get(want.key).ok()??;
-                            mf_core::previews::make_cover(&lib.full_path(&file).ok()?).ok()
-                        };
-                        let original = if want.whole && cover.is_none() { original() } else { None };
-                        cover.or(original).or_else(|| lib.preview(want.key).ok().flatten())
-                    });
-                    let pixels = bytes.and_then(|b| if want.whole { inside(&b, want.w, want.h) } else { fit(&b, want.w, want.h, want.around) });
+                    let pixels = lib.as_ref().and_then(|lib| make(lib, &want));
                     // The window has closed: stop.
                     if send.send((want, pixels)).is_err() {
                         return;
@@ -173,19 +223,29 @@ impl PreviewCache {
     /// Like `get`, cropped around a face at this place (shares of the picture), and with the size
     /// of the whole picture, to know what was cropped away.
     pub fn get_shaped(&mut self, key: i64, w: u32, h: u32, face: Option<[f32; 4]>) -> Option<(Image, (f32, f32))> {
-        let share = |start: f32, length: f32| ((start + length / 2.0) * 1000.0).clamp(0.0, 1000.0) as u16;
-        let around = face.map_or(MIDDLE, |[x, y, w, h]| (share(x, w), share(y, h)));
-        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: false, whole: false, around })
+        let cut = face.map_or(MIDDLE, |[x, y, w, h]| Cut::Around(thousandth(x + w / 2.0), thousandth(y + h / 2.0)));
+        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: false, cut })
     }
 
     /// The whole picture inside this size: the cover, else the original, else the small preview.
     pub fn get_whole(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
-        self.fetch(Want { key, w: w.clamp(1, 8000), h: h.clamp(1, 8000), cover: true, whole: true, around: MIDDLE }).map(|p| p.0)
+        self.fetch(Want { key, w: w.clamp(1, 8000), h: h.clamp(1, 8000), cover: true, cut: Cut::Whole }).map(|p| p.0)
     }
 
     /// Like `get`, from the large cover when there is one.
     pub fn get_cover(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
-        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: true, whole: false, around: MIDDLE }).map(|p| p.0)
+        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: true, cut: MIDDLE }).map(|p| p.0)
+    }
+
+    /// Only the face at this place. `large` reads the original, for a face that must be judged.
+    pub fn get_face(&mut self, key: i64, place: [f32; 4], w: u32, h: u32, large: bool) -> Option<Image> {
+        let cut = Cut::Face(place.map(thousandth));
+        self.fetch(Want { key, w: w.clamp(1, 2000), h: h.clamp(1, 2000), cover: large, cut }).map(|p| p.0)
+    }
+
+    /// A person's portrait. `version` is their cover face, so a new portrait is drawn at once.
+    pub fn get_person(&mut self, person: i64, version: i64, w: u32, h: u32) -> Option<Image> {
+        self.fetch(Want { key: person, w: w.clamp(1, 2000), h: h.clamp(1, 2000), cover: false, cut: Cut::Person(version) }).map(|p| p.0)
     }
 
     fn fetch(&mut self, want: Want) -> Option<(Image, (f32, f32))> {

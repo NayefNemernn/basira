@@ -7,9 +7,10 @@ import { GroupPage, TileItem } from "group.slint";
 import { PhotoPage, Fact } from "photo.slint";
 import { BottomBar, YearMark } from "scanline.slint";
 import { SearchPage } from "search.slint";
+import { PeoplePage, PersonPage, Question, PosterItem, FaceTile } from "people.slint";
 import { FacesPage, HeadItem, FaceMark } from "faces.slint";
 
-export { Words, Sizes, RowItem, TileItem, Fact, YearMark, HeadItem, FaceMark }
+export { Words, Sizes, RowItem, TileItem, Fact, YearMark, HeadItem, FaceMark, PosterItem, FaceTile }
 
 // A panel that slides over the right side, with a fine line on its left.
 component SidePanel inherits Rectangle {
@@ -35,7 +36,7 @@ export component App inherits Window {
     min-height: 560px;
     default-font-size: 16px;
 
-    // "lock", "library", "search", "faces", "group" or "photo".
+    // "lock", "library", "search", "faces", "people", "person", "group" or "photo".
     in-out property <string> page: "lock";
     in property <bool> first-run;
     in property <bool> lock-busy;
@@ -85,6 +86,48 @@ export component App inherits Window {
     in property <[HeadItem]> faces-heads;
     in property <[RowItem]> faces-rows;
     callback choose-photo();
+    // People
+    in property <[PosterItem]> posters;
+    in property <bool> people-everyone;
+    in property <bool> people-selecting;
+    in property <int> people-chosen;
+    in property <string> people-message;
+    callback open-people();
+    callback open-poster(int);
+    callback people-toggle-everyone();
+    callback people-toggle-selecting();
+    callback people-join();
+    // One person
+    in property <string> person-back;
+    in property <length> person-hero-y;
+    in property <image> person-portrait;
+    in property <string> person-name;
+    in property <string> person-count;
+    in-out property <bool> person-naming;
+    in property <bool> person-can-confirm;
+    in property <bool> person-selecting;
+    in property <int> person-chosen;
+    in property <[HeadItem]> person-heads;
+    in property <[FaceTile]> person-unsure;
+    in property <[FaceTile]> person-faces;
+    in property <[RowItem]> person-rows;
+    callback person-named(string);
+    callback person-answer(int, bool);
+    callback person-see-unsure(int);
+    callback person-toggle-selecting();
+    callback person-choose(int);
+    callback person-not-this();
+    callback person-new();
+    callback person-all-correct();
+    // A question, and taking back the last correction
+    in property <string> question;
+    in property <[string]> question-answers;
+    callback question-answered(int);
+    in property <bool> undo-shown;
+    callback undo();
+    in property <[bool]> months-lit;
+    in property <[PosterItem]> search-people;
+    callback open-found-person(int);
     callback pick-face(int);
     callback faces-slid();
     callback open-matched-person();
@@ -124,7 +167,7 @@ export component App inherits Window {
     callback toggle-motion();
     callback lock-now();
 
-    private property <length> search-width: min(380px, root.width - 278px - 12px - (root.width < 1100px ? 105px : 160px) - 410px);
+    private property <length> search-width: min(380px, root.width - 296px - 12px - (root.width < 1100px ? 105px : 160px) - 410px);
 
     public function clear-lock() { lock.clear(); }
 
@@ -143,10 +186,11 @@ export component App inherits Window {
                     opacity: 0.72;
                 }
                 Link { y: 20px; text: Words.library; current: root.page == "library"; clicked => { root.search-text = ""; root.search-changed(""); root.page = "library"; } }
+                Link { y: 20px; text: Words.people; current: root.page == "people" || root.page == "person"; clicked => { root.open-people(); } }
             }
             // The search box from the mockup.
             Rectangle {
-                x: 200px + 78px; y: 16px; height: 40px;
+                x: 296px; y: 16px; height: 40px;
                 width: root.search-width;
                 visible: root.search-width > 160px;
                 border-width: 1px;
@@ -161,7 +205,7 @@ export component App inherits Window {
                 }
             }
             Outlined {
-                x: 278px + (root.search-width > 160px ? root.search-width + 12px : 0px); y: 16px;
+                x: 296px + (root.search-width > 160px ? root.search-width + 12px : 0px); y: 16px;
                 width: self.min-width;
                 text: root.width < 1100px ? Words.by-photo : Words.search-by-photo;
                 clicked => { root.choose-photo(); }
@@ -198,10 +242,50 @@ export component App inherits Window {
                 kind: root.search-kind;
                 scanning: root.scanning;
                 rows: root.search-rows;
+                people: root.search-people;
+                open-person(i) => { root.open-found-person(i); }
                 scrolled(d) => { root.scrolled(d); }
                 open-row(i) => { root.open-row(i); }
                 kind-chosen(i) => { root.kind-chosen(i); }
                 folder-first(i) => { root.folder-first(i); }
+            }
+            if root.page == "people": PeoplePage {
+                posters: root.posters;
+                everyone: root.people-everyone;
+                selecting: root.people-selecting;
+                chosen: root.people-chosen;
+                message: root.people-message;
+                scrolled(d) => { root.scrolled(d); }
+                open(i) => { root.open-poster(i); }
+                toggle-everyone => { root.people-toggle-everyone(); }
+                toggle-selecting => { root.people-toggle-selecting(); }
+                join => { root.people-join(); }
+            }
+            if root.page == "person": PersonPage {
+                back-text: root.person-back;
+                hero-y: root.person-hero-y;
+                portrait: root.person-portrait;
+                name: root.person-name;
+                count: root.person-count;
+                naming <=> root.person-naming;
+                can-confirm: root.person-can-confirm;
+                selecting: root.person-selecting;
+                chosen: root.person-chosen;
+                heads: root.person-heads;
+                unsure: root.person-unsure;
+                faces: root.person-faces;
+                rows: root.person-rows;
+                scrolled(d) => { root.scrolled(d); }
+                back => { root.back(); }
+                name-given(t) => { root.person-named(t); }
+                answer(i, yes) => { root.person-answer(i, yes); }
+                see-unsure(i) => { root.person-see-unsure(i); }
+                toggle-selecting => { root.person-toggle-selecting(); }
+                choose(i) => { root.person-choose(i); }
+                not-this => { root.person-not-this(); }
+                new-person => { root.person-new(); }
+                all-correct => { root.person-all-correct(); }
+                open-row(i) => { root.open-row(i); }
             }
             if root.page == "faces": FacesPage {
                 choosing: root.faces-choosing;
@@ -253,11 +337,19 @@ export component App inherits Window {
             paused: root.paused;
             scanning: root.scanning;
             months: root.months;
+            lit: root.months-lit;
             years: root.years;
             cursor: root.cursor;
             pause => { root.pause(); }
             details => { root.panel = root.panel == "scan" ? "" : "scan"; }
             jump(f) => { root.jump(f); }
+        }
+
+        if root.undo-shown && root.page != "photo": Rectangle {
+            x: (parent.width - self.width) / 2; y: parent.height - 118px - 62px; width: 190px; height: 46px;
+            background: Theme.panel; border-width: 1px; border-color: #444444;
+            Text { x: 20px; text: Words.done; color: Theme.text; font-size: 15px; }
+            Link { x: 110px; width: self.min-width; text: Words.undo; clicked => { root.undo(); } }
         }
 
         if root.page == "photo": PhotoPage {
@@ -330,6 +422,12 @@ export component App inherits Window {
                 }
             }
         }
+    }
+
+    if root.question != "" && root.page != "lock": Question {
+        text: root.question;
+        answers: root.question-answers;
+        answered(i) => { root.question-answered(i); }
     }
 
     lock := LockScreen {

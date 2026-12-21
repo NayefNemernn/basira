@@ -1,14 +1,17 @@
 //! Fills the library, group and photo pages from the library, drawing only what is visible.
 
-use crate::{App, Fact, RowItem, TileItem, YearMark};
+use crate::{App, Fact, PosterItem, RowItem, TileItem, YearMark};
 use crate::faces_page::Faces;
-use mf_app::faces_view::corners;
+use crate::people_page::People;
+use mf_app::face_desk::FaceDesk;
+use mf_app::faces_view::{corners, lit_months};
 use mf_app::preview_cache::PreviewCache;
 use mf_app::search_view::{SearchRequest, SearchResult, Searcher};
 use mf_core::library::KindFilter;
 use std::time::{Duration, Instant};
 use mf_core::dates::civil;
 use mf_core::grid::Grid;
+use mf_core::grouping::Levels;
 use mf_core::library::{DateSource, FileRow, Kind, Library, State};
 use mf_core::rows::{library_rows, month_counts, month_name, month_of, row_files, rows_before_month, ClosedRow};
 use mf_core::worker::{Progress, Step};
@@ -22,10 +25,12 @@ const ROWS_TOP: f64 = 470.0;
 pub(crate) const ROW: f64 = 153.0;
 pub(crate) const END: f64 = 150.0;
 const SEARCH_TOP: f64 = 84.0;
+/// The line of people above the files found.
+const PEOPLE_LINE: f64 = 124.0;
 /// Results appear this long after the last key press.
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
 const TILE_H: f32 = 112.0;
-const EDGE: f32 = 36.0;
+pub(crate) const EDGE: f32 = 36.0;
 const GROUP_TOP: f32 = 136.0;
 /// Rows and files are read from the library in pages of this many.
 const PAGE: usize = 50;
@@ -165,7 +170,9 @@ struct Group {
 pub struct View {
     pub(crate) lib: Library,
     pub(crate) cache: PreviewCache,
+    desk: Rc<FaceDesk>,
     pub(crate) faces: Faces,
+    pub(crate) people: People,
     rows: HashMap<usize, Vec<ClosedRow>>,
     row_count: usize,
     scroll: f64,
@@ -178,6 +185,8 @@ pub struct View {
     row_model: Rc<VecModel<RowItem>>,
     tile_model: Rc<VecModel<TileItem>>,
     month_model: Rc<VecModel<f32>>,
+    lit_model: Rc<VecModel<bool>>,
+    found_model: Rc<VecModel<PosterItem>>,
     year_model: Rc<VecModel<YearMark>>,
     system: Option<sysinfo::System>,
     searcher: Searcher,
@@ -202,7 +211,10 @@ fn kind_filter(i: i32) -> KindFilter {
 }
 
 impl View {
-    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher, faces: Faces) -> View {
+    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher, desk: FaceDesk, levels: Levels) -> View {
+        let desk = Rc::new(desk);
+        let faces = Faces::new(ui, desk.clone(), levels);
+        let people = People::new(ui, desk.clone());
         let search_model = Rc::new(VecModel::default());
         ui.set_search_rows(ModelRc::from(search_model.clone()));
         let row_model = Rc::new(VecModel::default());
@@ -210,13 +222,19 @@ impl View {
         let month_model = Rc::new(VecModel::default());
         let year_model = Rc::new(VecModel::default());
         ui.set_rows(ModelRc::from(row_model.clone()));
+        let lit_model = Rc::new(VecModel::default());
+        ui.set_months_lit(ModelRc::from(lit_model.clone()));
+        let found_model = Rc::new(VecModel::default());
+        ui.set_search_people(ModelRc::from(found_model.clone()));
         ui.set_tiles(ModelRc::from(tile_model.clone()));
         ui.set_months(ModelRc::from(month_model.clone()));
         ui.set_years(ModelRc::from(year_model.clone()));
         let mut view = View {
             lib,
             cache,
+            desk,
             faces,
+            people,
             rows: HashMap::new(),
             row_count: 0,
             scroll: 0.0,
@@ -229,6 +247,8 @@ impl View {
             row_model,
             tile_model,
             month_model,
+            lit_model,
+            found_model,
             year_model,
             system: sysinfo::System::new().ok(),
             searcher,
@@ -308,6 +328,27 @@ impl View {
         Some(self.group.as_ref()?.matches.as_ref()?.get(i)?.1)
     }
 
+    fn search_top(&self) -> f64 {
+        SEARCH_TOP + if self.found.as_ref().is_some_and(|f| !f.1.people.is_empty()) { PEOPLE_LINE } else { 0.0 }
+    }
+
+    /// Waits for corrections to be saved, before the program ends.
+    pub fn settle(&self) {
+        self.desk.settle(Duration::from_secs(5));
+    }
+
+    pub fn open_found_person(&mut self, ui: &App, i: usize) {
+        if let Some(id) = self.found.as_ref().and_then(|f| f.1.people.get(i)).map(|p| p.id) {
+            self.open_person(ui, id);
+        }
+    }
+
+    pub fn open_matched_person(&mut self, ui: &App) {
+        if let Some(id) = self.faces.matched_person() {
+            self.open_person(ui, id);
+        }
+    }
+
     fn library_height(&self) -> f64 {
         ROWS_TOP + self.row_count as f64 * ROW + END
     }
@@ -321,10 +362,12 @@ impl View {
             }
             "search" => {
                 let rows = self.found.as_ref().map_or(0, |f| f.1.rows.len());
-                let most = (SEARCH_TOP + rows as f64 * ROW + END - view_h).max(0.0);
+                let most = (self.search_top() + rows as f64 * ROW + END - view_h).max(0.0);
                 self.search_scroll = (self.search_scroll + by as f64).clamp(0.0, most);
             }
             "faces" => self.faces.scrolled(by as f64, view_h),
+            "people" => self.scroll_people(by as f64, ui.get_page_width(), view_h as f32),
+            "person" => self.scroll_person(by as f64, ui.get_page_width(), view_h as f32),
             "group" => {
                 let width = ui.get_page_width() - 2.0 * EDGE;
                 if let Some(g) = &mut self.group {
@@ -338,8 +381,9 @@ impl View {
     }
 
     pub fn open_row(&mut self, ui: &App, i: usize) {
-        if ui.get_page() == "faces" {
-            if let Some(m) = self.faces.row(i) {
+        if matches!(ui.get_page().as_str(), "faces" | "person") {
+            let m = if ui.get_page() == "faces" { self.faces.row(i) } else { self.people.row(i) };
+            if let Some(m) = m {
                 self.open_group(ui, m.row, Some(m.files));
             }
             return;
@@ -357,7 +401,7 @@ impl View {
         ui.set_group_title(row.title.clone().into());
         ui.set_group_sub(format!("{} · {}", date_span(row.first, row.last), counts(&row)).into());
         let from = ui.get_page();
-        ui.set_group_back(if from == "library" { "Library" } else { "Back to results" }.into());
+        ui.set_group_back(match from.as_str() { "library" => "Library", "person" => "Back", _ => "Back to results" }.into());
         let count = matches.as_ref().map_or(total(&row) as usize, Vec::len);
         self.group = Some(Group { count, row, files: HashMap::new(), matches, scroll: 0.0, from });
         ui.set_page("group".into());
@@ -383,8 +427,14 @@ impl View {
     pub fn back(&mut self, ui: &App) {
         match ui.get_page().as_str() {
             "photo" => ui.set_page("group".into()),
-            "group" => {
-                let from = self.group.take().map_or("library".into(), |g| g.from);
+            page @ ("group" | "person") => {
+                let from = if page == "group" {
+                    self.group.take().map_or("library".into(), |g| g.from)
+                } else {
+                    let from = self.people.from();
+                    self.people.close_person();
+                    from
+                };
                 let gone = match from.as_str() {
                     "search" => self.found.is_none() || self.search_text.trim().is_empty(),
                     "faces" => !self.faces.is_open(),
@@ -445,12 +495,14 @@ impl View {
                 crate::measure::results_shown();
                 self.search_scroll = 0.0;
                 self.version += 1;
-                if matches!(ui.get_page().as_str(), "library" | "search" | "faces") {
+                if matches!(ui.get_page().as_str(), "library" | "search" | "faces" | "people" | "person") {
                     ui.set_page("search".into());
                 }
             }
         }
-        if self.faces.tick(ui) {
+        let answers = self.desk.answers();
+        // Both must see them.
+        if self.faces.tick(ui, &answers) | self.people.tick(ui, &answers) {
             self.version += 1;
         }
         let arrived = self.cache.collect();
@@ -460,6 +512,8 @@ impl View {
             "photo" => self.photo.unwrap_or(0) as f64,
             "search" => self.search_scroll,
             "faces" => self.faces.scroll(),
+            "people" => self.people.scroll(),
+            "person" => self.people.person_scroll(),
             _ => self.scroll,
         };
         let now = (page, scroll as i64, 0, ui.get_page_width() as u32, ui.get_page_height() as u32, self.version);
@@ -476,6 +530,7 @@ impl View {
         }
         if p.changed != self.last_changed {
             self.last_changed = p.changed;
+            self.people.saved_more();
             self.reload(ui);
         }
         ui.set_has_folders(!p.roots.is_empty());
@@ -509,6 +564,12 @@ impl View {
     pub fn draw(&mut self, ui: &App) {
         let page = ui.get_page();
         let (w, h) = (ui.get_page_width(), ui.get_page_height());
+        // A person's months light up on the timeline, on their page and in what is opened from it.
+        let lit = match (page.as_str(), self.months.first()) {
+            ("person", Some(first)) => lit_months(first.0, self.month_model.row_count(), &self.person_months()),
+            _ => Vec::new(),
+        };
+        update(&self.lit_model, lit);
         let scale = ui.window().scale_factor();
         let px = |v: f32| (v * scale).round().max(1.0) as u32;
         match page.as_str() {
@@ -517,6 +578,8 @@ impl View {
             "photo" => self.draw_photo(ui, &px),
             "search" => self.draw_search(ui, w, h, &px),
             "faces" => self.draw_faces(ui, w, h, &px),
+            "people" => self.draw_people(ui, w, h, &px),
+            "person" => self.draw_person(ui, w, h, &px),
             _ => {}
         }
         let scroll = match page.as_str() {
@@ -524,6 +587,8 @@ impl View {
             "photo" => self.photo.unwrap_or(0) as f64,
             "search" => self.search_scroll,
             "faces" => self.faces.scroll(),
+            "people" => self.people.scroll(),
+            "person" => self.people.person_scroll(),
             _ => self.scroll,
         };
         self.drawn = Some((page, scroll as i64, 0, w as u32, h as u32, self.version));
@@ -553,7 +618,7 @@ impl View {
         let mut items = Vec::new();
         for i in first..last {
             let Some(row) = self.row(i) else { continue };
-            items.push(self.strip(i, &row, ROWS_TOP + i as f64 * ROW - scroll, w, px));
+            items.push(self.strip(i, &row, &[], ROWS_TOP + i as f64 * ROW - scroll, w, px));
         }
         update(&self.row_model, items);
         ui.set_end_y((ROWS_TOP + self.row_count as f64 * ROW - scroll) as f32);
@@ -603,11 +668,15 @@ impl View {
         Some((row.root, row.folder.clone()))
     }
 
-    pub(crate) fn strip(&mut self, i: usize, row: &ClosedRow, y: f64, w: f32, px: &dyn Fn(f32) -> u32) -> RowItem {
+    /// `faces`: the row's files with the face looked for, which its previews then show.
+    pub(crate) fn strip(&mut self, i: usize, row: &ClosedRow, faces: &[(FileRow, [f32; 4])], y: f64, w: f32, px: &dyn Fn(f32) -> u32) -> RowItem {
         let strip_x = if w < 820.0 { 16.0 } else { 332.0 };
         let tile_w = (w - strip_x) / 6.0 - 3.0;
         let mut pictures: Vec<Image> =
-            row.preview_keys.iter().map(|k| self.cache.get(*k, px(tile_w), px(TILE_H)).unwrap_or_default()).collect();
+            row.preview_keys.iter().map(|k| {
+                let face = faces.iter().find(|f| f.0.key == *k).map(|f| f.1);
+                self.cache.get_shaped(*k, px(tile_w), px(TILE_H), face).map(|p| p.0).unwrap_or_default()
+            }).collect();
         pictures.resize(5, Image::default());
         let shown = row.preview_keys.len() as u64;
         let more = total(row).saturating_sub(shown);
@@ -645,16 +714,20 @@ impl View {
         };
         ui.set_search_header(format!("{found}{checked}").into());
         let empty = match (result.total, self.scanning) {
+            (0, _) if !result.people.is_empty() => "",
             (0, true) => "No files named like this yet. Checking continues.",
             (0, false) => "No files named like this yet.",
             _ => "",
         };
         ui.set_search_empty(empty.into());
         let scroll = self.search_scroll;
-        let first = (((scroll - SEARCH_TOP) / ROW).floor().max(0.0) as usize).min(result.rows.len());
-        let last = (((scroll + h as f64 - SEARCH_TOP) / ROW).ceil().max(0.0) as usize).min(result.rows.len());
+        let top = self.search_top();
+        let people = self.found_people(ui, &result.people, SEARCH_TOP + 10.0 - scroll, w, px);
+        update(&self.found_model, people);
+        let first = (((scroll - top) / ROW).floor().max(0.0) as usize).min(result.rows.len());
+        let last = (((scroll + h as f64 - top) / ROW).ceil().max(0.0) as usize).min(result.rows.len());
         let items: Vec<RowItem> = (first..last)
-            .map(|i| self.strip(i, &result.rows[i], SEARCH_TOP + i as f64 * ROW - scroll, w, px))
+            .map(|i| self.strip(i, &result.rows[i], &[], top + i as f64 * ROW - scroll, w, px))
             .collect();
         update(&self.search_model, items);
     }
