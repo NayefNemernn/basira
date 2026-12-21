@@ -500,7 +500,12 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                     next = at;
                 }
             }
-            "sleep" => std::thread::sleep(Duration::from_millis(number as u64)),
+            // Waits without holding up the window, so that answers are timed when they come.
+            "sleep" => {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(number as u64), move || run_script(weak, script, next));
+                return;
+            }
             "open-row" => ui.invoke_open_row(number as i32),
             "open-tile" => ui.invoke_open_tile(number as i32),
             "scroll" => ui.invoke_scrolled(number),
@@ -527,6 +532,11 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                 }
             }
             "pick-face" => ui.invoke_pick_face(number as i32),
+            "wait-search" => {
+                if with_state(|s| s.view.as_ref().is_some_and(|v| v.faces.busy())) {
+                    next = at;
+                }
+            }
             "wait-answers" => {
                 if with_state(|s| s.view.as_ref().is_some_and(|v| v.people.busy())) {
                     next = at;

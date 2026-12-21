@@ -46,17 +46,69 @@ English. Results appear as you type. Choose **Photos**, **Videos**, **Documents*
 to see only that kind. While the app is still checking your folders, it says how much it has
 checked, and **Search this folder first** moves a folder to the front of the queue.
 
+## Faces and people
+
+Basira can find faces in your photos, so you can look for a person. It asks once, the first time:
+choose **Find faces**, or **Not now**. Everything about faces stays on this computer, locked with
+your password, and nothing is sent anywhere.
+
+Faces are found after the previews, slowly and quietly, so the computer stays usable.
+The bottom line shows how far it has come.
+
+### Find a person from a photo
+
+1. Click **Search by photo** at the top, or drop a photo on the window.
+2. If the photo has several faces, click the one you mean.
+3. Basira shows every photo with that face, grouped by event:
+   - **Strong match:** very likely the same person.
+   - **Possible match:** perhaps the same person. Check these yourself.
+   The slider at the top shows fewer, surer matches, or more, less sure ones.
+
+### People
+
+**People** at the top shows everyone Basira found, with the most photos first.
+Click someone to see every photo they are in.
+
+- **Add a name:** click "Add a name" and type it, in Arabic or English. You can then find them by
+  typing the name in the search box.
+- **Wrong photos:** click **Choose photos**, choose the wrong ones, then **Not this person**
+  (or **Make a new person**).
+- **Not sure:** Basira asks about faces that may be this person. Answer **Yes** or **No**.
+- **The same person twice:** on the People page, click **Choose several**, choose them, then
+  **These are the same person**.
+- **All correct:** tells Basira that every photo of this person is right, so it is never changed.
+- **Undo** appears for a few seconds after every change.
+
+Basira never changes what you corrected, even when it looks at new photos.
+
+**Mistakes happen.** Faces that are small, turned away, in the dark, or of relatives who look alike
+can be mixed up. A match is a suggestion, not proof. Check before you rely on it.
+
+### Turn faces off, or delete them
+
+In **Settings**, under **Faces**:
+
+- **Find faces in my photos: on / off** stops or starts looking for faces. What was found stays.
+- **Delete all face data** deletes every face, name and correction. Your photos are not changed.
+  This cannot be undone.
+
+### How long it takes
+
+Finding faces is the slowest part. As a guide, see "Speed" in the results file that comes with
+this version. Basira can be used, and photos searched, while it works.
+
 ## Lock
 
 **Lock** at the top closes the library. The password opens it again.
 
 ## Not in this version yet
 
-- Search by face (upload a photo of a person), and the People page.
 - Search for text inside photos and documents.
 - Same place and similar pictures from an uploaded photo.
 - Finding and removing duplicate files (for example copies left on the Desktop).
 - Video previews: videos show as a plain tile for now.
+- Faces in videos, and in iPhone photos saved as HEIC.
+- Sending files to a phone by QR code, and saving chosen files into one folder.
 - Arabic menus: the buttons are in English for now; Arabic names and searches already work.
 
 These come in the next versions.
