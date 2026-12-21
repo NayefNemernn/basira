@@ -473,7 +473,12 @@ impl Library {
             if let Some((key, old_order, old_size, old_modified, _)) = old {
                 // An edited file needs new previews and another look for faces.
                 if old_size != size || old_modified != e.modified {
-                    faces_went |= crate::people::forget_file(&tx, key)?;
+                    if old_size != size {
+                        faces_went |= crate::people::forget_file(&tx, key)?;
+                    } else {
+                        // Often only the time changed: the faces stay until the content is compared.
+                        crate::people::look_again(&tx, key)?;
+                    }
                     tx.prepare_cached("DELETE FROM previews WHERE key = ?")?.execute([key])?;
                 }
                 unindex_words(&tx, old_order)?;

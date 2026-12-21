@@ -85,6 +85,14 @@ pub(crate) fn forget_file(tx: &Transaction, file: i64) -> Result<bool> {
     Ok(tx.prepare_cached("DELETE FROM faces WHERE file = ?")?.execute([file])? > 0)
 }
 
+/// Asks for a photo to be compared with what its faces were found in.
+pub(crate) fn look_again(tx: &Transaction, file: i64) -> Result<()> {
+    // Without a content hash there is nothing to compare.
+    tx.prepare_cached("UPDATE face_checks SET fault = 'look again' WHERE file = ? AND content IS NOT NULL")?.execute([file])?;
+    tx.prepare_cached("DELETE FROM face_checks WHERE file = ? AND content IS NULL")?.execute([file])?;
+    Ok(())
+}
+
 /// Removes unnamed people without faces, and portraits of faces that are no longer that person.
 pub(crate) fn tidy(tx: &Transaction) -> Result<()> {
     tx.execute("DELETE FROM people WHERE name = '' AND NOT EXISTS (SELECT 1 FROM faces WHERE person = people.id)", [])?;
@@ -174,7 +182,7 @@ impl Library {
             .prepare_cached(&format!(
                 "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
                  LEFT JOIN face_checks c ON c.file = f.key
-                 WHERE f.kind = ?1 AND f.state = ?2 AND r.online AND c.file IS NULL
+                 WHERE f.kind = ?1 AND f.state = ?2 AND r.online AND (c.file IS NULL OR c.fault = 'look again')
                  ORDER BY f.order_id DESC LIMIT ?3"
             ))?
             .query_map(params![kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?
@@ -188,7 +196,7 @@ impl Library {
                 "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
                  LEFT JOIN face_checks c ON c.file = f.key
                  WHERE f.root = ?1 AND (f.folder = ?2 OR substr(f.folder, 1, length(?2) + 1) = ?2 || '/')
-                 AND f.kind = ?3 AND f.state = ?4 AND r.online AND c.file IS NULL
+                 AND f.kind = ?3 AND f.state = ?4 AND r.online AND (c.file IS NULL OR c.fault = 'look again')
                  ORDER BY f.order_id DESC LIMIT ?5"
             ))?
             .query_map(params![root, folder, kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?
@@ -226,6 +234,119 @@ impl Library {
         Ok(())
     }
 
+    /// The content hash the photo had when its faces were found.
+    pub(crate) fn face_content(&self, file: i64) -> Result<Option<i64>> {
+        self.connection()
+            .prepare_cached("SELECT content FROM face_checks WHERE file = ?")?
+            .query_row([file], |r| r.get(0))
+            .optional()
+            .map(Option::flatten)
+    }
+
+    /// The photo is the same as before, so its faces still hold.
+    pub(crate) fn still_the_same(&mut self, file: i64) -> Result<()> {
+        self.connection().execute("UPDATE face_checks SET fault = NULL WHERE file = ?", [file])?;
+        Ok(())
+    }
+
+    /// Parts files into those whose faces are known with a content hash, and the others.
+    pub(crate) fn split_checked(&self, keys: Vec<i64>) -> Result<(Vec<i64>, Vec<i64>)> {
+        let mut known = Vec::new();
+        let mut others = Vec::new();
+        for key in keys {
+            if self.face_content(key)?.is_some() { known.push(key) } else { others.push(key) }
+        }
+        Ok((known, others))
+    }
+
+    /// Key, size and content hash of files whose faces are known.
+    pub(crate) fn contents_of(&self, keys: &[i64]) -> Result<Vec<(i64, i64, i64)>> {
+        let mut find = self.connection().prepare_cached(
+            "SELECT f.size, c.content FROM files f JOIN face_checks c ON c.file = f.key WHERE f.key = ? AND c.content IS NOT NULL",
+        )?;
+        let mut found = Vec::new();
+        for key in keys {
+            found.extend(find.query_row([key], |r| Ok((*key, r.get(0)?, r.get(1)?))).optional()?);
+        }
+        Ok(found)
+    }
+
+    /// Photos not looked at for faces yet that have one of these sizes.
+    pub(crate) fn unchecked_by_size(&self, sizes: &std::collections::HashSet<i64>) -> Result<std::collections::HashMap<i64, Vec<i64>>> {
+        let mut by_size: std::collections::HashMap<i64, Vec<i64>> = Default::default();
+        let mut find = self.connection().prepare_cached(
+            "SELECT f.key, f.size FROM files f JOIN roots r ON r.id = f.root LEFT JOIN face_checks c ON c.file = f.key
+             WHERE f.kind = ?1 AND f.state = ?2 AND r.online AND c.file IS NULL",
+        )?;
+        let mut rows = find.query(params![kind_code(Kind::Photo), state_code(State::Ok)])?;
+        while let Some(r) = rows.next()? {
+            let size = r.get(1)?;
+            if sizes.contains(&size) {
+                by_size.entry(size).or_default().push(r.get(0)?);
+            }
+        }
+        Ok(by_size)
+    }
+
+    /// Gives one file's faces and preview to another, which is the same photo in a new place.
+    pub fn take_over(&mut self, old: i64, new: i64) -> Result<()> {
+        let tx = self.transaction()?;
+        tx.execute("UPDATE faces SET file = ?2 WHERE file = ?1", [old, new])?;
+        tx.execute("UPDATE OR REPLACE face_checks SET file = ?2 WHERE file = ?1", [old, new])?;
+        tx.execute("UPDATE OR IGNORE previews SET key = ?2 WHERE key = ?1", [old, new])?;
+        tx.commit()
+    }
+
+    /// Faces without a person. After a finished scan there are none.
+    pub fn unplaced_faces(&self) -> Result<u64> {
+        self.connection().query_row("SELECT count(*) FROM faces WHERE person IS NULL", [], |r| r.get::<_, i64>(0)).map(|n| n as u64)
+    }
+
+    pub fn person_picture(&self, person: i64) -> Result<Option<Vec<u8>>> {
+        self.connection()
+            .prepare_cached("SELECT picture FROM people WHERE id = ?")?
+            .query_row([person], |r| r.get(0))
+            .optional()
+            .map(Option::flatten)
+    }
+
+    /// People on the People page who have no picture, each with the face that shows them best:
+    /// (person, face, file, place). Only files that can be opened now.
+    pub(crate) fn needs_picture(&self, limit: usize) -> Result<Vec<(i64, i64, FileRow, [f32; 4])>> {
+        let people: Vec<i64> = self.people(false)?.into_iter().filter(|p| !p.has_picture && p.photos > 0).map(|p| p.id).collect();
+        let mut best = self.connection().prepare_cached(
+            "SELECT c.id, c.file, c.x, c.y, c.w, c.h FROM faces c JOIN files f ON f.key = c.file JOIN roots r ON r.id = f.root
+             WHERE c.person = ?1 AND f.state = ?2 AND r.online ORDER BY c.sure DESC, c.score * min(c.w * c.h, 0.1) DESC LIMIT 1",
+        )?;
+        let mut found = Vec::new();
+        for person in people {
+            if found.len() == limit {
+                break;
+            }
+            let face = best
+                .query_row(params![person, state_code(State::Ok)], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)?, [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]))
+                })
+                .optional()?;
+            if let Some((face, file, place)) = face {
+                if let Some(file) = self.get(file)? {
+                    found.push((person, face, file, place));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn put_picture(&mut self, person: i64, face: i64, picture: &[u8]) -> Result<()> {
+        // Only if the face is still this person's: a correction may have come in between.
+        self.connection().execute(
+            "UPDATE people SET cover_face = ?2, picture = ?3 WHERE id = ?1
+             AND EXISTS (SELECT 1 FROM faces WHERE id = ?2 AND person = ?1)",
+            params![person, face, picture],
+        )?;
+        Ok(())
+    }
+
     pub fn faces_of(&self, file: i64) -> Result<Vec<StoredFace>> {
         self.connection()
             .prepare_cached(&format!("SELECT {FACE_COLUMNS} FROM faces WHERE file = ? ORDER BY id"))?
@@ -253,7 +374,7 @@ impl Library {
     pub fn face_counts(&self) -> Result<(u64, u64, u64)> {
         self.connection().query_row(
             "SELECT (SELECT count(*) FROM face_checks c JOIN files f ON f.key = c.file JOIN roots r ON r.id = f.root
-                     WHERE f.state = ?2 AND r.online),
+                     WHERE f.state = ?2 AND r.online AND c.fault IS NOT 'look again'),
                     (SELECT count(*) FROM files f JOIN roots r ON r.id = f.root WHERE f.kind = ?1 AND f.state = ?2 AND r.online),
                     (SELECT count(*) FROM faces)",
             params![kind_code(Kind::Photo), state_code(State::Ok)],

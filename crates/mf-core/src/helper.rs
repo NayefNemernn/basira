@@ -125,7 +125,7 @@ fn receive<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>> 
 
 // ---- The helper's side ----
 
-fn preview_fault(e: PreviewError) -> Fault {
+pub(crate) fn preview_fault(e: PreviewError) -> Fault {
     match e {
         PreviewError::Unsupported => Fault::Unsupported,
         PreviewError::Damaged(_) => Fault::Damaged,

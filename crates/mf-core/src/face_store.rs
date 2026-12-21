@@ -5,6 +5,7 @@ use crate::faces::{FaceHit, FaceIndex, DIM};
 use crate::library::Library;
 use rusqlite::{params, Result};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Fewer unsorted faces than this are read so quickly that sorting is not worth it.
@@ -16,7 +17,7 @@ const MOST_CELLS: usize = 1_024;
 /// Only the scan thread adds, removes and sorts. Any thread may search, also while the scan
 /// thread is sorting.
 #[derive(Default)]
-pub struct FaceStore(RwLock<FaceIndex>);
+pub struct FaceStore(RwLock<FaceIndex>, AtomicBool);
 
 fn as_print(bytes: &[u8]) -> Option<[i8; DIM]> {
     let bytes: &[u8; DIM] = bytes.try_into().ok()?;
@@ -71,6 +72,7 @@ impl FaceStore {
             }
         }
         *self.write() = filling.finish();
+        self.1.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -96,6 +98,11 @@ impl FaceStore {
 
     pub fn clear(&self) {
         *self.write() = FaceIndex::default();
+    }
+
+    /// Whether the faces have been read from the library, so an empty answer means "none".
+    pub fn is_ready(&self) -> bool {
+        self.1.load(Ordering::Acquire)
     }
 
     pub fn len(&self) -> usize {

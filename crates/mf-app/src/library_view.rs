@@ -690,6 +690,7 @@ pub fn scan_line(p: &Progress) -> String {
         Step::Idle => format!("{} · all checked", plural(p.total_photos, "photo", "photos")),
         Step::Listing => format!("Listing files: {} found", count_text(p.listed)),
         Step::Dates => format!("Reading dates: {} done", count_text(p.dated)),
+        Step::Faces => format!("Faces: {} of {} photos", count_text(p.faces_done), count_text(p.faces_total)),
         Step::Previews => format!(
             "Checking photos {} of {}, {:.0} a second",
             count_text(p.previewed + p.failed),

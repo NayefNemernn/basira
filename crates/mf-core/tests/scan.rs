@@ -163,3 +163,21 @@ fn drive_pulled_mid_folder_removes_nothing() {
     assert_eq!(all_names(&s.lib).len(), 2501, "nothing is removed while the drive is away");
     assert!(report.offline, "the drive is reported offline");
 }
+
+#[test]
+fn content_hash_sees_the_ends_and_the_size() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("f");
+    let hash = |bytes: &[u8]| { std::fs::write(&p, bytes).unwrap(); mf_core::scan::content_hash(&p).unwrap() };
+    let mut big = vec![7u8; 300_000];
+    let first = hash(&big);
+    assert_eq!(first, hash(&big));
+    big[10] = 8;
+    assert_ne!(first, hash(&big));
+    big[10] = 7;
+    *big.last_mut().unwrap() = 8;
+    assert_ne!(first, hash(&big));
+    assert_ne!(hash(&[7; 100]), hash(&[7; 101]));
+    hash(&[]);
+    assert!(mf_core::scan::content_hash(&d.path().join("none")).is_err());
+}

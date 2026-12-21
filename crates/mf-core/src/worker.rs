@@ -1,23 +1,35 @@
-//! The background scan: lists the added folders, reads dates, then makes previews, newest
-//! first, at the lowest priority so the window never waits for it.
+//! The background scan: lists the added folders, reads dates, makes previews, then finds faces,
+//! newest first, at the lowest priority so the window never waits for it.
 
 use crate::background::{lower_this_thread, this_thread_is_lowered};
 use crate::dates::date_inside;
 use crate::drives::volume_id;
+use crate::engine::Look;
+use crate::face_store::FaceStore;
+use crate::grouping::{join_groups, place_faces, place_the_rest, regroup, Levels};
+use crate::helper::{preview_fault, Answer, Ask, Fault, Helper, HelperCommand};
 use crate::library::{FileRow, Library, Root};
-use crate::previews::{make_cover, make_small, PreviewError};
+use crate::previews::{make_cover, make_small};
 use crate::rows::{library_rows, row_files};
-use crate::scan::list;
+use crate::scan::{content_hash, list, settle_moves};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Files handed out to the preview threads at once.
 const BATCH: usize = 16;
+/// Photos asked for at once in the faces step. Finding them walks past all that are done.
+const FACE_LIST: usize = 512;
+/// The longest one photo may take in a helper, with starting it.
+const PHOTO_LIMIT: Duration = Duration::from_secs(60);
+/// Idle helpers end after this long, which frees their memory.
+const HELPER_REST: Duration = Duration::from_secs(5);
+/// This many photos in a row stopping the helper means it is the helper that is broken.
+const BROKEN_AFTER: usize = 5;
 /// Files whose dates are read in one go.
 const DATE_BATCH: usize = 64;
 /// How often, when idle, to look for drives that came, went or moved. A few file details per
@@ -36,6 +48,10 @@ pub enum Order {
     /// Make this folder's previews before any others: the added location's id and the folder
     /// inside it, with `/` between names.
     FolderFirst(i64, String),
+    /// Find faces, or stop and delete all face data.
+    Faces(bool),
+    /// People were corrected: place loose faces and make missing pictures.
+    People,
     Stop,
 }
 
@@ -46,6 +62,7 @@ pub enum Step {
     Listing,
     Dates,
     Previews,
+    Faces,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,8 +77,18 @@ pub struct Progress {
     pub total_photos: u64,
     /// Photos that could not be read.
     pub failed: u64,
-    /// Previews made per second in this scan.
+    /// Previews made, or photos looked at for faces, per second in this step.
     pub per_second: f32,
+    /// Photos looked at for faces, all that can be, and the faces found.
+    pub faces_done: u64,
+    pub faces_total: u64,
+    pub faces_found: u64,
+    /// Photos the face AI ran on in the latest scan.
+    pub faces_looked: u64,
+    /// Why faces cannot be found right now.
+    pub faces_fault: Option<String>,
+    /// Scans finished since the start.
+    pub scans: u64,
     pub paused: bool,
     pub roots: Vec<Root>,
     /// Goes up whenever new results are saved, so the screen knows when to refresh.
@@ -97,12 +124,14 @@ struct Control {
     add: Vec<PathBuf>,
     rescan: bool,
     first: VecDeque<(i64, String)>,
+    faces: Option<bool>,
+    people: bool,
 }
 
 impl Control {
     /// New work that should start a fresh scan.
     fn has_new_scan(&self) -> bool {
-        self.stop || self.rescan || !self.add.is_empty()
+        self.stop || self.rescan || self.faces.is_some() || !self.add.is_empty()
     }
 }
 
@@ -111,6 +140,8 @@ struct Shared {
     wake: Condvar,
     progress: Mutex<Progress>,
     stop_listing: AtomicBool,
+    /// Set by every order that starts a new scan, to end long work between two faces.
+    interrupt: AtomicBool,
 }
 
 impl Shared {
@@ -133,16 +164,27 @@ impl Worker {
 
     /// As `start`, looking for drives that came, went or moved every `every`.
     pub fn start_checking_every(lib_path: PathBuf, password: String, every: Duration) -> Worker {
+        Worker::begin(lib_path, password, every, Arc::default(), None)
+    }
+
+    /// As `start`, opening pictures in helper processes and finding faces, which `store` then
+    /// holds. Without a helper there are only previews.
+    pub fn start_with(lib_path: PathBuf, password: String, store: Arc<FaceStore>, helper: Option<HelperCommand>) -> Worker {
+        Worker::begin(lib_path, password, RECHECK, store, helper)
+    }
+
+    fn begin(lib_path: PathBuf, password: String, every: Duration, store: Arc<FaceStore>, helper: Option<HelperCommand>) -> Worker {
         let shared = Arc::new(Shared {
             control: Mutex::new(Control { rescan: true, ..Control::default() }),
             wake: Condvar::new(),
             progress: Mutex::new(Progress::default()),
             stop_listing: AtomicBool::new(false),
+            interrupt: AtomicBool::new(false),
         });
         let inner = shared.clone();
         let thread = std::thread::Builder::new()
             .name("scan".into())
-            .spawn(move || run(&inner, &lib_path, &password, every))
+            .spawn(move || run(&inner, &lib_path, &password, every, store, helper))
             .ok();
         Worker { shared, thread }
     }
@@ -152,6 +194,8 @@ impl Worker {
         match order {
             Order::AddRoot(path) => c.add.push(path),
             Order::Rescan => c.rescan = true,
+            Order::Faces(on) => c.faces = Some(on),
+            Order::People => c.people = true,
             Order::Pause => c.paused = true,
             Order::Resume => c.paused = false,
             Order::FolderFirst(root, folder) => {
@@ -162,6 +206,9 @@ impl Worker {
                 c.stop = true;
                 self.shared.stop_listing.store(true, Ordering::Relaxed);
             }
+        }
+        if c.has_new_scan() {
+            self.shared.interrupt.store(true, Ordering::Relaxed);
         }
         self.shared.wake.notify_all();
     }
@@ -191,14 +238,64 @@ struct Wanted {
 
 struct Job {
     key: i64,
-    path: PathBuf,
-    wanted: Wanted,
+    ask: Ask,
+    /// The content the photo's known faces were found in, to be compared first.
+    content: Option<i64>,
 }
 
 struct Made {
     key: i64,
-    small: Option<Result<Vec<u8>, PreviewError>>,
-    cover: Option<Result<Vec<u8>, PreviewError>>,
+    answer: Answer,
+    /// The content hash, when faces were asked for.
+    content: Option<i64>,
+    /// The content is still the same, so its faces were not looked for again.
+    same: bool,
+}
+
+/// Does a job in a helper process, or right here when there is none.
+struct Hand {
+    helper: Option<Helper>,
+    /// The helper has answered at least once, so a crash is the photo's doing.
+    proven: bool,
+}
+
+impl Hand {
+    fn here(ask: &Ask) -> Answer {
+        let none = || Fault::NoHelper("The part of Basira that finds faces is missing".into());
+        Answer {
+            small: ask.small.then(|| make_small(&ask.path).map_err(preview_fault)),
+            cover: ask.cover.then(|| make_cover(&ask.path).map_err(preview_fault)),
+            faces: ask.faces.map(|_| Err(none())),
+            portrait: ask.portrait.map(|_| Err(none())),
+        }
+    }
+
+    fn answer(&mut self, ask: &Ask) -> Answer {
+        let Some(helper) = &mut self.helper else { return Hand::here(ask) };
+        let mut answer = helper.ask(ask);
+        fn fault<T>(r: &Option<Result<T, Fault>>) -> Option<&Fault> {
+            r.as_ref().and_then(|r| r.as_ref().err())
+        }
+        let stopped = |f: Option<&Fault>| matches!(f, Some(Fault::Crashed | Fault::TooSlow | Fault::NoHelper(_)));
+        let missing = |f: Option<&Fault>| matches!(f, Some(Fault::NoHelper(_)));
+        let (small, cover) = (fault(&answer.small), fault(&answer.cover));
+        if missing(small) || missing(cover) || !self.proven && (stopped(small) || stopped(cover)) {
+            // A helper that does not work at all must not cost any previews.
+            let local = Hand::here(&Ask { faces: None, portrait: None, ..ask.clone() });
+            (answer.small, answer.cover) = (local.small, local.cover);
+        } else if ![small, cover, fault(&answer.faces), fault(&answer.portrait)].into_iter().any(stopped) {
+            self.proven = true;
+        }
+        answer
+    }
+
+    fn run(&mut self, job: Job) -> Made {
+        let content = job.ask.faces.and_then(|_| content_hash(&job.ask.path).ok());
+        if content.is_some() && content == job.content {
+            return Made { key: job.key, answer: Answer::default(), content, same: true };
+        }
+        Made { key: job.key, answer: self.answer(&job.ask), content, same: false }
+    }
 }
 
 /// Threads that decode pictures. One on a PC with two cores or fewer, otherwise two.
@@ -210,7 +307,7 @@ struct Pool {
 }
 
 impl Pool {
-    fn new() -> Pool {
+    fn new(helper: Option<&HelperCommand>) -> Pool {
         let count = if std::thread::available_parallelism().map_or(1, |n| n.get()) <= 2 { 1 } else { 2 };
         let (jobs, inbox) = channel::<Job>();
         let inbox = Arc::new(Mutex::new(inbox));
@@ -219,6 +316,7 @@ impl Pool {
         let threads = (0..count)
             .filter_map(|i| {
                 let (inbox, done, lowered) = (inbox.clone(), done.clone(), lowered.clone());
+                let mut hand = Hand { helper: helper.map(|c| Helper::new(c.clone(), PHOTO_LIMIT)), proven: false };
                 std::thread::Builder::new()
                     .name(format!("previews {i}"))
                     .spawn(move || {
@@ -227,11 +325,18 @@ impl Pool {
                             lowered.store(false, Ordering::Relaxed);
                         }
                         loop {
-                            let job = inbox.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                            let Ok(job) = job else { break };
-                            let small = job.wanted.small.then(|| make_small(&job.path));
-                            let cover = job.wanted.cover.then(|| make_cover(&job.path));
-                            if done.send(Made { key: job.key, small, cover }).is_err() {
+                            let job = inbox.lock().unwrap_or_else(|e| e.into_inner()).recv_timeout(HELPER_REST);
+                            let job = match job {
+                                Ok(job) => job,
+                                Err(RecvTimeoutError::Timeout) => {
+                                    if let Some(h) = &mut hand.helper {
+                                        h.close();
+                                    }
+                                    continue;
+                                }
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            };
+                            if done.send(hand.run(job)).is_err() {
                                 break;
                             }
                         }
@@ -269,7 +374,7 @@ struct Report<'a> {
     shared: &'a Shared,
     now: Progress,
     shown_at: Instant,
-    previews_started: Option<(Instant, u64)>,
+    step_started: Option<(Instant, u64)>,
 }
 
 impl Report<'_> {
@@ -277,17 +382,21 @@ impl Report<'_> {
         if !force && self.shown_at.elapsed() < PUBLISH_EVERY {
             return;
         }
-        if let Ok((all, previewed, failed)) = lib.photo_counts() {
-            self.now.total_photos = all;
-            self.now.previewed = previewed;
-            self.now.failed = failed;
+        // Counting walks the whole library, and the faces step does not change these.
+        if self.now.step != Step::Faces || force {
+            if let Ok((all, previewed, failed)) = lib.photo_counts() {
+                self.now.total_photos = all;
+                self.now.previewed = previewed;
+                self.now.failed = failed;
+            }
         }
         if let Ok(roots) = lib.roots() {
             self.now.roots = roots;
         }
-        if let Some((since, at_start)) = self.previews_started {
+        if let Some((since, at_start)) = self.step_started {
             let secs = since.elapsed().as_secs_f32().max(0.001);
-            self.now.per_second = self.now.previewed.saturating_sub(at_start) as f32 / secs;
+            let done = if self.now.step == Step::Faces { self.now.faces_done } else { self.now.previewed };
+            self.now.per_second = done.saturating_sub(at_start) as f32 / secs;
         }
         self.now.paused = self.shared.control().paused;
         *self.shared.progress.lock().unwrap_or_else(|e| e.into_inner()) = self.now.clone();
@@ -322,9 +431,130 @@ fn hold(shared: &Shared, report: &mut Report, lib: &Library) -> bool {
     c.has_new_scan()
 }
 
-fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Duration) {
+/// What the faces step needs.
+struct Faces {
+    store: Arc<FaceStore>,
+    levels: Levels,
+    /// The user wants faces and there is a helper to find them.
+    on: bool,
+    /// Whether the helper has found faces, or their absence, in any photo.
+    proven: bool,
+    /// Photos that stopped the helper before it was proven.
+    suspects: Vec<i64>,
+}
+
+impl Faces {
+    /// Reads the known faces and groups them again if the app's levels changed.
+    fn prepare(&mut self, shared: &Shared, lib: &mut Library, report: &mut Report) -> rusqlite::Result<()> {
+        const LEVEL: &str = "grouped at level";
+        self.store.fill(lib)?;
+        self.count(lib, report)?;
+        let level = (self.levels.strong * 10_000.0) as i64;
+        if lib.fact(LEVEL)?.is_some_and(|l| l != level) && !self.store.is_empty() {
+            regroup(lib, &self.store, &self.levels, &shared.interrupt)?;
+        }
+        // Cut short, the faces left over are placed with the next faces step.
+        lib.set_fact(LEVEL, level)
+    }
+
+    fn count(&self, lib: &Library, report: &mut Report) -> rusqlite::Result<()> {
+        let (done, all, found) = lib.face_counts()?;
+        let on = lib.faces_on()?;
+        (report.now.faces_done, report.now.faces_total, report.now.faces_found) = if on { (done, all, found) } else { (0, 0, 0) };
+        Ok(())
+    }
+
+    /// Asks for the faces of these photos and saves them. Returns false if the helper does not work.
+    fn find(&mut self, lib: &mut Library, pool: &Pool, report: &mut Report, files: &[FileRow]) -> rusqlite::Result<bool> {
+        let mut jobs = Vec::with_capacity(files.len());
+        for f in files {
+            if let Ok(path) = lib.full_path(f) {
+                jobs.push(Job { key: f.key, ask: Ask { path, faces: Some(Look::Twice), ..Ask::default() }, content: lib.face_content(f.key)? });
+            }
+        }
+        for m in pool.run(jobs) {
+            let Some(found) = m.answer.faces else {
+                if m.same {
+                    lib.still_the_same(m.key)?;
+                    report.now.faces_done += 1;
+                }
+                continue;
+            };
+            report.now.faces_looked += 1;
+            match found {
+                Ok(faces) => {
+                    let ids = lib.put_faces(m.key, m.content, &faces)?;
+                    self.store.add(&ids.iter().zip(&faces).map(|(id, f)| (*id, f.print)).collect::<Vec<_>>());
+                    place_faces(lib, &self.store, &ids, &self.levels)?;
+                    report.now.faces_found += ids.len() as u64;
+                    self.proven = true;
+                }
+                // Gone with its drive: left as it is, to be looked at once the drive is back.
+                Err(Fault::Gone) if gone_with_drive(lib, m.key)? => continue,
+                Err(Fault::AiMissing(why) | Fault::NoHelper(why)) => {
+                    report.now.faces_fault = Some(why);
+                    return Ok(false);
+                }
+                Err(Fault::Crashed | Fault::TooSlow) if !self.proven => {
+                    self.suspects.push(m.key);
+                    if self.suspects.len() >= BROKEN_AFTER {
+                        self.suspects.clear();
+                        report.now.faces_fault = Some("The part of Basira that finds faces keeps stopping".into());
+                        return Ok(false);
+                    }
+                    continue;
+                }
+                Err(fault) => lib.fail_faces(m.key, &format!("{fault:?}"))?,
+            }
+            report.now.faces_done += 1;
+        }
+        if self.proven {
+            for key in self.suspects.drain(..) {
+                lib.fail_faces(key, "Crashed")?;
+                report.now.faces_done += 1;
+            }
+        }
+        report.now.faces_fault = None;
+        Ok(true)
+    }
+
+    /// What follows once all faces are found, or after a correction: every face gets a person,
+    /// groups of the same person are joined, and people on the People page get a picture.
+    fn finish(&self, shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) -> rusqlite::Result<()> {
+        let stop = &shared.interrupt;
+        place_the_rest(lib, &self.store, &self.levels, stop)?;
+        join_groups(lib, &self.store, &self.levels, stop)?;
+        report.saved(lib);
+        // A portrait that cannot be made is left out until the next scan.
+        let mut tried = std::collections::HashSet::new();
+        while !stop.load(Ordering::Relaxed) {
+            let next: Vec<_> = lib.needs_picture(BATCH + tried.len())?.into_iter().filter(|p| tried.insert(p.0)).take(BATCH).collect();
+            if next.is_empty() {
+                break;
+            }
+            let mut jobs = Vec::new();
+            for (person, _, file, place) in &next {
+                let ask = Ask { path: lib.full_path(file)?, portrait: Some(*place), ..Ask::default() };
+                jobs.push(Job { key: *person, ask, content: None });
+            }
+            for m in pool.run(jobs) {
+                let face = next.iter().find(|p| p.0 == m.key).map(|p| p.1);
+                if let (Some(Ok(picture)), Some(face)) = (m.answer.portrait, face) {
+                    lib.put_picture(m.key, face, &picture)?;
+                }
+            }
+            report.saved(lib);
+        }
+        if !stop.load(Ordering::Relaxed) {
+            self.store.organise_if_needed(lib)?;
+        }
+        Ok(())
+    }
+}
+
+fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Duration, store: Arc<FaceStore>, helper: Option<HelperCommand>) {
     lower_this_thread();
-    let mut report = Report { shared, now: Progress::default(), shown_at: Instant::now(), previews_started: None };
+    let mut report = Report { shared, now: Progress::default(), shown_at: Instant::now(), step_started: None };
     let mut lib = match Library::open(lib_path, password) {
         Ok(lib) => lib,
         Err(e) => {
@@ -333,10 +563,14 @@ fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Durat
             return;
         }
     };
-    let pool = Pool::new();
+    let pool = Pool::new(helper.as_ref());
+    let mut faces = Faces { store, levels: Levels::DEFAULT, on: false, proven: false, suspects: Vec::new() };
+    if faces.prepare(shared, &mut lib, &mut report).is_err() {
+        report.now.faces_fault = Some("The saved faces could not be read".into());
+    }
     report.now.low_priority = this_thread_is_lowered() && pool.lowered.load(Ordering::Relaxed);
     loop {
-        let (adds, rescan) = {
+        let (adds, wish) = {
             let mut c = shared.control();
             while !c.has_new_scan() {
                 drop(c);
@@ -344,6 +578,14 @@ fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Durat
                 c = shared.control();
                 if c.has_new_scan() {
                     break;
+                }
+                if std::mem::take(&mut c.people) {
+                    drop(c);
+                    if lib.faces_on().unwrap_or(false) {
+                        let _ = faces.finish(shared, &mut lib, &pool, &mut report);
+                    }
+                    c = shared.control();
+                    continue;
                 }
                 c = shared.wake.wait_timeout(c, every).unwrap_or_else(|e| e.into_inner()).0;
                 if !c.has_new_scan() && !c.paused {
@@ -356,14 +598,32 @@ fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Durat
             if c.stop {
                 break;
             }
-            let rescan = std::mem::take(&mut c.rescan);
-            (std::mem::take(&mut c.add), rescan)
+            c.rescan = false;
+            // The scan itself ends with everything a correction needs.
+            c.people = false;
+            shared.interrupt.store(false, Ordering::Relaxed);
+            (std::mem::take(&mut c.add), c.faces.take())
         };
+        match wish {
+            Some(true) => {
+                let _ = lib.set_faces_on(true);
+                faces.suspects.clear();
+            }
+            Some(false) => {
+                // Cleared even if deleting fails, and tried again with the next order.
+                faces.store.clear();
+                if let Err(e) = lib.delete_all_faces() {
+                    report.now.faces_fault = Some(format!("The face data could not be deleted: {e}"));
+                }
+            }
+            None => {}
+        }
+        faces.on = helper.is_some() && lib.faces_on().unwrap_or(false);
+        let _ = faces.count(&lib, &mut report);
         for path in adds {
             let _ = lib.add_root(&path, volume_id(&path));
         }
-        let _ = rescan;
-        if scan(shared, &mut lib, &pool, &mut report).is_err() {
+        if scan(shared, &mut lib, &pool, &mut report, &mut faces).is_err() {
             // A failed write: wait for the next order instead of trying again at once.
             report.step(&lib, Step::Idle);
             let mut c = shared.control();
@@ -377,11 +637,14 @@ fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Durat
 }
 
 /// One whole scan. Returns early, without error, when new orders mean it should start again.
-fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) -> rusqlite::Result<()> {
+fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report, faces: &mut Faces) -> rusqlite::Result<()> {
     // 1. List every added folder.
     report.now.listed = 0;
     report.now.dated = 0;
+    report.now.faces_looked = 0;
+    report.step_started = None;
     report.step(lib, Step::Listing);
+    let mut gone = Vec::new();
     shared.stop_listing.store(shared.control().stop, Ordering::Relaxed);
     for root in lib.roots()? {
         let base = report.now.listed;
@@ -396,6 +659,7 @@ fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) ->
             }
         })?;
         report.now.listed = base + done.seen;
+        gone.extend(done.gone);
         report.saved(lib);
         if shared.control().stop {
             return Ok(());
@@ -404,6 +668,8 @@ fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) ->
     if shared.control().has_new_scan() {
         return Ok(());
     }
+    settle_moves(lib, &gone, &shared.interrupt)?;
+    faces.count(lib, report)?;
 
     // 2. Look inside photos and videos whose only date is the file date.
     report.step(lib, Step::Dates);
@@ -421,13 +687,13 @@ fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) ->
 
     // 3. Previews: a folder asked for first, then one photo and the cover of every row, then
     //    every other photo, newest first.
-    report.previews_started = Some((Instant::now(), lib.photo_counts().map_or(0, |c| c.1)));
+    report.step_started = Some((Instant::now(), lib.photo_counts().map_or(0, |c| c.1)));
     report.step(lib, Step::Previews);
-    if row_pass(shared, lib, pool, report, true)? {
+    if row_pass(shared, lib, pool, report, faces, true)? {
         return Ok(());
     }
     loop {
-        if folders_first(shared, lib, pool, report)? {
+        if folders_first(shared, lib, pool, report, faces)? {
             return Ok(());
         }
         let files = lib.needs_preview(BATCH)?;
@@ -439,20 +705,51 @@ fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) ->
         report.saved(lib);
     }
     // The photo a row shows first can change as previews are made, so make missing covers last.
-    if row_pass(shared, lib, pool, report, false)? {
+    if row_pass(shared, lib, pool, report, faces, false)? {
         return Ok(());
     }
+
+    // 4. Faces, in every photo not looked at yet.
+    if faces.on {
+        faces.count(lib, report)?;
+        report.step_started = Some((Instant::now(), report.now.faces_done));
+        report.step(lib, Step::Faces);
+        'all: loop {
+            // Asked for in long lists, because finding them walks past every photo that is done.
+            let files = lib.needs_faces(FACE_LIST)?;
+            let before = report.now.faces_done;
+            for part in files.chunks(BATCH) {
+                if folders_first(shared, lib, pool, report, faces)? {
+                    return Ok(());
+                }
+                if !faces.find(lib, pool, report, part)? {
+                    break 'all;
+                }
+                report.saved(lib);
+            }
+            // Photos that could not be marked, such as those of a drive that went, wait for the next scan.
+            if report.now.faces_done == before {
+                break;
+            }
+        }
+        faces.finish(shared, lib, pool, report)?;
+        if shared.control().has_new_scan() {
+            return Ok(());
+        }
+        faces.count(lib, report)?;
+    }
     report.now.focus = None;
+    report.now.scans += 1;
     Ok(())
 }
 
 /// Goes through every row and makes the cover of the photo it shows first. With `start`,
 /// rows that have no preview at all get one for their oldest photo, which they show first.
 /// Returns true if the scan should start again.
-fn row_pass(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report, start: bool) -> rusqlite::Result<bool> {
+fn row_pass(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report, faces: &mut Faces, start: bool) -> rusqlite::Result<bool> {
     let mut offset = 0;
     loop {
-        if folders_first(shared, lib, pool, report)? {
+        if folders_first(shared, lib, pool, report, faces)? {
             return Ok(true);
         }
         let rows = library_rows(lib, offset, 200)?;
@@ -483,7 +780,7 @@ fn row_pass(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report
             }
         }
         while !jobs.is_empty() {
-            if folders_first(shared, lib, pool, report)? {
+            if folders_first(shared, lib, pool, report, faces)? {
                 return Ok(true);
             }
             let part: Vec<Job> = jobs.drain(..jobs.len().min(BATCH)).collect();
@@ -494,7 +791,7 @@ fn row_pass(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report
 }
 
 /// Does the folders asked for first. Returns true if the scan should start again.
-fn folders_first(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) -> rusqlite::Result<bool> {
+fn folders_first(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report, faces: &mut Faces) -> rusqlite::Result<bool> {
     loop {
         if hold(shared, report, lib) {
             return Ok(true);
@@ -504,6 +801,13 @@ fn folders_first(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut R
         };
         let files = lib.needs_preview_in(root, &folder, BATCH)?;
         if files.is_empty() {
+            // Then its faces. The next round looks at new orders before it goes on.
+            let left = if faces.on { lib.needs_faces_in(root, &folder, BATCH)? } else { Vec::new() };
+            let before = report.now.faces_done;
+            if !left.is_empty() && faces.find(lib, pool, report, &left)? && report.now.faces_done > before {
+                report.saved(lib);
+                continue;
+            }
             let mut c = shared.control();
             if c.first.front() == Some(&(root, folder.clone())) {
                 c.first.pop_front();
@@ -578,23 +882,23 @@ fn drives_changed(lib: &Library) -> bool {
 }
 
 fn job(lib: &Library, file: &FileRow, wanted: Wanted) -> Option<Job> {
-    lib.full_path(file).ok().map(|path| Job { key: file.key, path, wanted })
+    let ask = |path| Ask { path, small: wanted.small, cover: wanted.cover, ..Ask::default() };
+    lib.full_path(file).ok().map(|path| Job { key: file.key, ask: ask(path), content: None })
 }
 
 fn save(lib: &mut Library, made: Vec<Made>) -> rusqlite::Result<()> {
     let (mut small, mut covers, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     for m in made {
-        match m.small {
+        match m.answer.small {
             Some(Ok(bytes)) => small.push((m.key, bytes)),
             // Gone with its drive: left as it is, to be made once the drive is back.
-            Some(Err(PreviewError::Gone)) if gone_with_drive(lib, m.key)? => {}
+            Some(Err(Fault::Gone)) if gone_with_drive(lib, m.key)? => {}
             Some(Err(_)) => failed.push(m.key),
             None => {}
         }
-        match m.cover {
-            Some(Ok(bytes)) => covers.push((m.key, bytes)),
-            // A photo whose small preview was made but whose cover was not keeps the preview.
-            Some(Err(PreviewError::Gone)) | Some(Err(_)) | None => {}
+        // A photo whose small preview was made but whose cover was not keeps the preview.
+        if let Some(Ok(bytes)) = m.answer.cover {
+            covers.push((m.key, bytes));
         }
     }
     lib.put_previews(&small, &covers, &failed)
@@ -643,7 +947,7 @@ mod tests {
             .needs_preview(10)
             .unwrap()
             .iter()
-            .map(|f| Made { key: f.key, small: Some(Err(PreviewError::Gone)), cover: None })
+            .map(|f| Made { key: f.key, answer: Answer { small: Some(Err(Fault::Gone)), ..Answer::default() }, content: None, same: false })
             .collect();
         assert_eq!(made.len(), 3);
         save(&mut lib, made).unwrap();
