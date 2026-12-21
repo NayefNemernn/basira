@@ -56,6 +56,8 @@ pub struct People {
     open: Option<Open>,
     /// The question whose answer fills the page, and corrections on their way.
     asked: u64,
+    /// The accuracy report being written, or 0.
+    report: u64,
     edits: HashSet<u64>,
     asking: Option<Asking>,
     undo_until: Option<Instant>,
@@ -88,6 +90,7 @@ impl People {
             read: Instant::now(),
             stale: false,
             orders: Vec::new(),
+            report: 0,
             posters: Rc::default(),
             heads: Rc::default(),
             unsure: Rc::default(),
@@ -179,7 +182,13 @@ impl People {
         let mut changed = false;
         let words = ui.global::<Words>();
         for (n, answer) in answers {
-            if self.edits.remove(n) {
+            if *n == self.report && self.report != 0 {
+                self.report = 0;
+                ui.set_report_note(match answer {
+                    FaceAnswer::Failed(why) => why.as_str().into(),
+                    _ => words.get_report_saved(),
+                });
+            } else if self.edits.remove(n) {
                 changed = true;
                 match answer {
                     FaceAnswer::Edited(_) => {
@@ -466,6 +475,11 @@ impl View {
         let words = ui.global::<Words>();
         let answers = vec![words.get_delete_yes(), words.get_cancel()];
         self.people.ask_user(ui, Asking::DeleteFaces, words.get_delete_question().into(), answers);
+    }
+
+    pub fn save_report(&mut self, ui: &App, path: std::path::PathBuf) {
+        ui.set_report_note(ui.global::<Words>().get_saving_report());
+        self.people.report = self.desk.ask(FaceAsk::Report(path));
     }
 
     /// Lets go of everything about faces in the window, and orders the rest deleted.

@@ -126,6 +126,8 @@ export component App inherits Window {
     in property <bool> undo-shown;
     in property <bool> faces-on;
     in property <string> faces-note;
+    in property <string> report-note;
+    callback save-report();
     callback toggle-faces();
     callback delete-faces();
     callback undo();
@@ -384,6 +386,9 @@ export component App inherits Window {
                     Text { text: fact.label; color: Theme.soft; font-size: 14px; horizontal-stretch: 1; min-width: 0px; wrap: word-wrap; }
                     Text { text: fact.value; color: Theme.text; font-size: 14px; horizontal-alignment: right; horizontal-stretch: 0; }
                 }
+                Rectangle { height: 12px; }
+                HorizontalLayout { alignment: start; Outlined { text: Words.save-report; clicked => { root.save-report(); } } }
+                if root.report-note != "": Text { text: root.report-note; color: Theme.text; font-size: 14px; wrap: word-wrap; }
             }
         }
 

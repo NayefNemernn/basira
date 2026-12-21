@@ -34,6 +34,8 @@ pub enum FaceAsk {
     Name(i64, String),
     /// Takes back the last correction.
     Undo,
+    /// Measures how well faces are told apart and writes it to this file. Numbers only.
+    Report(PathBuf),
     /// All face data is being deleted: nothing of it may stay in memory here.
     Forget,
 }
@@ -41,7 +43,7 @@ pub enum FaceAsk {
 impl FaceAsk {
     /// Changes something, so it is always done, in order.
     fn changes(&self) -> bool {
-        matches!(self, FaceAsk::Edit(_) | FaceAsk::Name(..) | FaceAsk::Undo | FaceAsk::Forget)
+        matches!(self, FaceAsk::Edit(_) | FaceAsk::Name(..) | FaceAsk::Undo | FaceAsk::Forget | FaceAsk::Report(_))
     }
 }
 
@@ -67,6 +69,7 @@ pub enum FaceAnswer {
     SameName { person: i64, name: String, other: Person },
     Undone,
     NothingToUndo,
+    Reported,
     Failed(String),
 }
 
@@ -258,6 +261,13 @@ impl Desk {
                 self.looked.clear();
                 return;
             }
+            FaceAsk::Report(path) => match mf_core::accuracy::report(lib) {
+                Ok(text) => return say(match std::fs::write(&path, text) {
+                    Ok(()) => FaceAnswer::Reported,
+                    Err(e) => FaceAnswer::Failed(format!("The report could not be saved: {e}")),
+                }),
+                Err(e) => Err(e),
+            },
             FaceAsk::Undo => match self.undo.take() {
                 Some(before) => lib.restore(&before).map(|()| say(FaceAnswer::Undone)),
                 None => return say(FaceAnswer::NothingToUndo),

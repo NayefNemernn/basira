@@ -185,6 +185,10 @@ fn main() {
         let ui = ui.as_weak();
         move || pick(ui.clone(), Pick::Photo, search_photo)
     });
+    ui.on_save_report({
+        let ui = ui.as_weak();
+        move || pick(ui.clone(), Pick::NewReport, save_report)
+    });
     ui.on_pick_face({
         let ui = ui.as_weak();
         move |i| if let Some(ui) = ui.upgrade() { on_view(&ui, |v, ui| v.pick_face(ui, i.max(0) as usize)) }
@@ -302,6 +306,14 @@ fn main() {
 }
 
 /// Looks for the person in this photo. Does nothing while the library is locked.
+fn save_report(ui: App, path: PathBuf) {
+    with_state(|s| {
+        if let Some(v) = &mut s.view {
+            v.save_report(&ui, path);
+        }
+    });
+}
+
 fn search_photo(ui: App, path: PathBuf) {
     with_state(|s| {
         if let Some(v) = &mut s.view {
@@ -396,6 +408,7 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
 enum Pick {
     Folder,
     Photo,
+    NewReport,
 }
 
 /// Shows the system's dialog without holding up the window, then gives what was chosen to
@@ -411,6 +424,7 @@ fn pick(ui: slint::Weak<App>, what: Pick, then: fn(App, PathBuf)) {
         let picked = match what {
             Pick::Folder => pollster::block_on(dialog.pick_folder()),
             Pick::Photo => pollster::block_on(dialog.add_filter("Photos", &PHOTOS).pick_file()),
+            Pick::NewReport => pollster::block_on(dialog.set_file_name("Basira accuracy report.txt").save_file()),
         };
         if let Some(folder) = picked {
             let path = folder.path().to_path_buf();
@@ -535,6 +549,7 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
             "undo" => ui.invoke_undo(),
             "toggle-faces" => ui.invoke_toggle_faces(),
             "delete-faces" => ui.invoke_delete_faces(),
+            "accuracy" => save_report(ui.clone_strong(), PathBuf::from(arg)),
             "wait-question" => {
                 if ui.get_question().is_empty() {
                     next = at;

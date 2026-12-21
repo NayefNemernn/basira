@@ -219,6 +219,18 @@ fn same_name_asks_first() {
     assert_eq!(place.lib().people(true).unwrap().iter().find(|p| p.id == b).unwrap().name, "", "nothing is changed before the answer");
 }
 #[test]
+fn report_is_saved_where_asked() {
+    let place = Place::new(&["a1.jpg"]);
+    let desk = place.desk();
+    let d = tempfile::tempdir().unwrap();
+    let id = desk.ask(FaceAsk::Report(d.path().join("report.txt")));
+    answer(&desk, id, |x| matches!(x, FaceAnswer::Reported).then_some(()));
+    let text = std::fs::read_to_string(d.path().join("report.txt")).unwrap();
+    assert!(text.contains("Numbers only") && !text.contains("a1"), "{text}");
+    let id = desk.ask(FaceAsk::Report(d.path().join("no folder/report.txt")));
+    answer(&desk, id, |x| matches!(x, FaceAnswer::Failed(_)).then_some(()));
+}
+#[test]
 fn forgetting_leaves_nothing_to_undo_or_look_for() {
     let place = Place::new(&["a1.jpg"]);
     let desk = place.desk();

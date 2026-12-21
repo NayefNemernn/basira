@@ -1,5 +1,6 @@
 //! Search index, face search and photo grid for Basira, the offline media finder.
 
+pub mod accuracy;
 pub mod background;
 pub mod dates;
 pub mod drives;

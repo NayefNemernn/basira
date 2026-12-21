@@ -49,6 +49,11 @@ pub fn pack(v: &[f32; DIM]) -> Option<[i8; DIM]> {
     Some(v.map(|x| (x / len * 127.0).round() as i8))
 }
 
+/// How alike two packed fingerprints are, from -1 to 1.
+pub fn similarity(a: &[i8], b: &[i8]) -> f32 {
+    (dot(a, b) as f32 / (127.0 * 127.0)).clamp(-1.0, 1.0)
+}
+
 fn dot(a: &[i8], b: &[i8]) -> i32 {
     a.iter().zip(b).map(|(x, y)| (*x as i16 * *y as i16) as i32).sum()
 }
