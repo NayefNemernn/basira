@@ -8,6 +8,7 @@ pub mod faces;
 pub mod grid;
 pub mod helper;
 pub mod library;
+pub mod people;
 pub mod picture;
 pub mod previews;
 mod raw;

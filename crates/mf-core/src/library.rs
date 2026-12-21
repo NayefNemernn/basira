@@ -164,7 +164,7 @@ fn source_from(code: i64) -> DateSource {
     }
 }
 
-fn state_code(s: State) -> i64 {
+pub(crate) fn state_code(s: State) -> i64 {
     match s {
         State::Ok => 0,
         State::Offline => 1,
@@ -224,6 +224,8 @@ pub enum OpenError {
     WrongPassword,
     Missing,
     AlreadyExists,
+    /// Made by a later version of the app, whose layout this one does not know.
+    Newer,
     Other(String),
 }
 
@@ -233,12 +235,16 @@ impl std::fmt::Display for OpenError {
             Self::WrongPassword => write!(f, "Wrong password"),
             Self::Missing => write!(f, "No library was found in this folder"),
             Self::AlreadyExists => write!(f, "A library already exists in this folder"),
+            Self::Newer => write!(f, "This library was made by a newer version of Basira"),
             Self::Other(why) => write!(f, "The library could not be opened: {why}"),
         }
     }
 }
 
 impl std::error::Error for OpenError {}
+
+/// The layout of the library's tables. 2 added faces and people.
+const LAYOUT: i64 = 2;
 
 impl From<rusqlite::Error> for OpenError {
     fn from(e: rusqlite::Error) -> Self {
@@ -293,6 +299,17 @@ fn move_date(tx: &Transaction, touched: &mut crate::rows::Touched, key: i64, tak
     Ok(())
 }
 
+fn retry_kinds(db: &Connection, endings: &[&str]) -> Result<usize> {
+    let mut n = 0;
+    for e in endings {
+        n += db.execute(
+            "UPDATE files SET state = ?1 WHERE state = ?2 AND kind = ?3 AND lower(name) LIKE '%.' || ?4",
+            params![state_code(State::Ok), state_code(State::Failed), kind_code(Kind::Photo), e],
+        )?;
+    }
+    Ok(n)
+}
+
 impl Library {
     /// Makes a new encrypted library. Refuses if a file is already there, so an existing
     /// library is never replaced.
@@ -318,12 +335,28 @@ impl Library {
         db.pragma_update(None, "key", password)?;
         // Reading the first page checks the password.
         db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        let layout: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if layout > LAYOUT {
+            return Err(OpenError::Newer);
+        }
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA cache_size = -16000;
-             PRAGMA busy_timeout = 5000;
-             CREATE TABLE IF NOT EXISTS roots (
+             PRAGMA busy_timeout = 5000;",
+        )?;
+        let mut lib = Library { db };
+        if layout < LAYOUT {
+            lib.upgrade()?;
+        }
+        Ok(lib)
+    }
+
+    /// Makes the tables that are missing, all or none.
+    fn upgrade(&mut self) -> Result<()> {
+        let tx = self.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS roots (
                  id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, volume TEXT,
                  online INTEGER NOT NULL DEFAULT 1);
              CREATE TABLE IF NOT EXISTS files (
@@ -349,7 +382,16 @@ impl Library {
                  name, folder, text, content = '', contentless_delete = 1, prefix = '1 2 3',
                  tokenize = 'unicode61 remove_diacritics 2');",
         )?;
-        Ok(Library { db })
+        tx.execute_batch(crate::people::TABLES)?;
+        // RAW photos could not be read before layout 2.
+        retry_kinds(&tx, &["cr2", "nef", "arw", "dng"])?;
+        tx.pragma_update(None, "user_version", LAYOUT)?;
+        tx.commit()
+    }
+
+    pub(crate) fn transaction(&mut self) -> Result<Transaction<'_>> {
+        // Takes the write lock at once, so two writers wait for each other instead of failing.
+        self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
     }
 
     /// Adds a folder, or returns the id it already has.
@@ -408,7 +450,8 @@ impl Library {
         order.sort_by_key(|&i| batch[i].taken_at);
         let mut keys = vec![0; batch.len()];
         let mut touched = crate::rows::Touched::default();
-        let tx = self.db.transaction()?;
+        let tx = self.transaction()?;
+        let mut faces_went = false;
         for i in order {
             let e = &batch[i];
             let (name, folder) = split_rel(&e.rel);
@@ -428,8 +471,9 @@ impl Library {
                 None => touched.add_new(e.root, folder, e.taken_at, e.kind, size, e.date_source),
             }
             if let Some((key, old_order, old_size, old_modified, _)) = old {
-                // An edited file needs new previews.
+                // An edited file needs new previews and another look for faces.
                 if old_size != size || old_modified != e.modified {
+                    faces_went |= crate::people::forget_file(&tx, key)?;
                     tx.prepare_cached("DELETE FROM previews WHERE key = ?")?.execute([key])?;
                 }
                 unindex_words(&tx, old_order)?;
@@ -466,6 +510,9 @@ impl Library {
             };
             index_words(&tx, order_id, &e.rel, &e.text)?;
         }
+        if faces_went {
+            crate::people::tidy(&tx)?;
+        }
         touched.refresh(&tx)?;
         tx.commit()?;
         Ok(keys)
@@ -484,7 +531,8 @@ impl Library {
     /// Removes files from the library and from search.
     pub fn remove_keys(&mut self, keys: &[i64]) -> Result<()> {
         let mut touched = crate::rows::Touched::default();
-        let tx = self.db.transaction()?;
+        let tx = self.transaction()?;
+        let mut faces_went = false;
         for key in keys {
             let found: Option<(i64, i64, String, i64)> = tx
                 .prepare_cached("SELECT order_id, root, folder, taken_at FROM files WHERE key = ?")?
@@ -493,9 +541,13 @@ impl Library {
             if let Some((order, root, folder, taken_at)) = found {
                 touched.add(root, &folder, taken_at);
                 unindex_words(&tx, order)?;
+                faces_went |= crate::people::forget_file(&tx, *key)?;
                 tx.prepare_cached("DELETE FROM files WHERE key = ?")?.execute([key])?;
                 tx.prepare_cached("DELETE FROM previews WHERE key = ?")?.execute([key])?;
             }
+        }
+        if faces_went {
+            crate::people::tidy(&tx)?;
         }
         touched.refresh(&tx)?;
         tx.commit()
@@ -504,7 +556,7 @@ impl Library {
     /// Gives a file a better date. Its key stays the same; its place in date order changes.
     pub fn set_date(&mut self, key: i64, taken_at: i64, source: DateSource) -> Result<()> {
         let mut touched = crate::rows::Touched::default();
-        let tx = self.db.transaction()?;
+        let tx = self.transaction()?;
         move_date(&tx, &mut touched, key, taken_at, source)?;
         touched.refresh(&tx)?;
         tx.commit()
@@ -531,7 +583,7 @@ impl Library {
     /// and a mark on every file so it is not looked at again.
     pub fn finish_dates(&mut self, found: &[(i64, Option<i64>)]) -> Result<()> {
         let mut touched = crate::rows::Touched::default();
-        let tx = self.db.transaction()?;
+        let tx = self.transaction()?;
         for (key, date) in found {
             if let Some(t) = date {
                 move_date(&tx, &mut touched, *key, *t, DateSource::Inside)?;
@@ -544,7 +596,7 @@ impl Library {
 
     /// Saves made previews and marks photos that could not be read, in one transaction.
     pub fn put_previews(&mut self, small: &[(i64, Vec<u8>)], covers: &[(i64, Vec<u8>)], failed: &[i64]) -> Result<()> {
-        let tx = self.db.transaction()?;
+        let tx = self.transaction()?;
         for (key, bytes) in small {
             tx.prepare_cached(
                 "INSERT INTO previews (key, small) VALUES (?, ?)
@@ -594,14 +646,7 @@ impl Library {
 
     /// Lets photos with these name endings that could not be read be tried again. Returns how many.
     pub fn retry_kinds(&mut self, endings: &[&str]) -> Result<usize> {
-        let mut n = 0;
-        for e in endings {
-            n += self.db.execute(
-                "UPDATE files SET state = ?1 WHERE state = ?2 AND kind = ?3 AND lower(name) LIKE '%.' || ?4",
-                params![state_code(State::Ok), state_code(State::Failed), kind_code(Kind::Photo), e],
-            )?;
-        }
-        Ok(n)
+        retry_kinds(&self.db, endings)
     }
 
     pub fn set_state(&mut self, key: i64, state: State) -> Result<()> {
