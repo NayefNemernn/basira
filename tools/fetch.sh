@@ -38,6 +38,13 @@ get $ocr/det/ch_PP-OCRv5_det_mobile.onnx vendor/models/text_detect.onnx
 get $ocr/rec/en_PP-OCRv5_rec_mobile.onnx vendor/models/text_english.onnx
 get $ocr/rec/arabic_PP-OCRv5_rec_mobile.onnx vendor/models/text_arabic.onnx
 get $dino/model_int8.onnx vendor/models/place.onnx
+# Photos of astronauts for the automatic face tests: NASA pictures, public domain.
+mkdir -p vendor/test-faces
+nasa=https://images-assets.nasa.gov/image
+get $nasa/S99-00858/S99-00858~medium.jpg vendor/test-faces/a1.jpg       # 1998
+get $nasa/KSC-03pd2989/KSC-03pd2989~medium.jpg vendor/test-faces/a2.jpg # the same person, 2003
+get $nasa/JSC2001-03044/JSC2001-03044~medium.jpg vendor/test-faces/b1.jpg # another person
+get $nasa/iss075-s-002/iss075-s-002~large.jpg vendor/test-faces/crew.jpg # 7 people
 get https://github.com/microsoft/onnxruntime/releases/download/v1.31.0/$archive vendor/archives/$archive
 
 # Only the library itself is needed, under one name per system.

@@ -87,7 +87,8 @@ pub fn search(data: &Path, report: &mut Report) -> Outcome {
     Ok(())
 }
 
-/// Blue, green and red planes, 0 to 255, as the face models expect.
+/// Blue, green and red planes, 0 to 255, as the face detector expects. The matcher takes red
+/// first, but its speed is the same.
 fn planes(img: &RgbImage) -> Vec<f32> {
     (0..3).rev().flat_map(|c| img.pixels().map(move |p| p[c] as f32)).collect()
 }

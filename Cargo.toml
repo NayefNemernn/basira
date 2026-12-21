@@ -12,3 +12,7 @@ debug = "line-tables-only"
 # The maths is far too slow to test without optimisation.
 [profile.dev]
 opt-level = 1
+
+# Libraries are built once, so they can be fast: tests spend most of their time inside them.
+[profile.dev.package."*"]
+opt-level = 3
