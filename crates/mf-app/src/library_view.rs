@@ -667,9 +667,10 @@ impl View {
         for t in tiles {
             let Some(f) = self.file(t.index) else { continue };
             let is_photo = f.kind == Kind::Photo;
-            let shaped = if is_photo { self.cache.get_shaped(f.key, px(t.w), px(t.h)) } else { None };
+            let place = self.face_place(t.index);
+            let shaped = if is_photo { self.cache.get_shaped(f.key, px(t.w), px(t.h), place) } else { None };
             // The marks come with the picture, never before it.
-            let mark = shaped.as_ref().and_then(|(_, shape)| corners(self.face_place(t.index)?, *shape, (t.w, t.h), true));
+            let mark = shaped.as_ref().and_then(|(_, shape)| corners(place?, *shape, (t.w, t.h), true));
             let [fx, fy, fw, fh] = mark.unwrap_or_default();
             let picture = shaped.map(|p| p.0).unwrap_or_default();
             items.push(TileItem {
@@ -705,7 +706,7 @@ impl View {
             let size = img.size();
             mark = place.and_then(|p| corners(p, (size.width as f32, size.height as f32), (w, h), false));
             ui.set_photo(img);
-        } else if let Some((img, shape)) = self.cache.get_shaped(f.key, px(w), px(h)) {
+        } else if let Some((img, shape)) = self.cache.get_shaped(f.key, px(w), px(h), place) {
             mark = place.and_then(|p| corners(p, shape, (w, h), true));
             ui.set_photo(img);
         }

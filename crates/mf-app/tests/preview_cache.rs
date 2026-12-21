@@ -79,7 +79,32 @@ fn a_tile_knows_the_shape_of_the_whole_picture() {
     let (_d, path, keys) = library(1);
     let mut cache = PreviewCache::new(path, PASSWORD.into(), 1);
     wait(&mut cache, keys[0], 100, 100).unwrap();
-    let (img, shape) = cache.get_shaped(keys[0], 100, 100).unwrap();
+    let (img, shape) = cache.get_shaped(keys[0], 100, 100, None).unwrap();
     assert_eq!((img.size().width, img.size().height), (100, 100));
     assert!((shape.0 / shape.1 - 1.5).abs() < 0.02, "{shape:?}");
+}
+#[test]
+fn a_tile_is_cropped_around_the_face() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("lib.db");
+    let mut lib = Library::create(&path, PASSWORD).unwrap();
+    lib.add_root(std::path::Path::new("/a"), None).unwrap();
+    let key = lib.upsert(&[Entry { root: 1, rel: "tall.jpg".into(), kind: Kind::Photo, size: 1, modified: 1, taken_at: 1, date_source: DateSource::File, cloud_only: false, text: String::new() }]).unwrap()[0];
+    // White at the top, black below.
+    let img = image::RgbImage::from_fn(300, 600, |_, y| image::Rgb([if y < 150 { 255 } else { 0 }; 3]));
+    let mut jpeg = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    lib.put_preview(key, &jpeg).unwrap();
+    let mut cache = PreviewCache::new(path, PASSWORD.into(), 1);
+    let mut light = |face| {
+        let start = Instant::now();
+        loop {
+            cache.collect();
+            if let Some((img, _)) = cache.get_shaped(key, 100, 50, face) { break img.to_rgb8().unwrap().as_slice()[2550].r; }
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert!(light(None) < 30);
+    assert!(light(Some([0.4, 0.05, 0.2, 0.1])) > 220);
 }

@@ -25,7 +25,11 @@ struct Want {
     cover: bool,
     /// The whole picture inside w × h, not cropped to fill it.
     whole: bool,
+    /// The point the crop is around, in thousandths of the picture: its middle, or a face.
+    around: (u16, u16),
 }
+
+const MIDDLE: (u16, u16) = (500, 500);
 
 type Queue = Arc<(Mutex<Vec<Want>>, Condvar)>;
 
@@ -75,9 +79,9 @@ impl Drop for PreviewCache {
     }
 }
 
-/// Crops a picture to the shape of the tile, keeping the middle, and shrinks it to exactly
-/// `w` by `h`.
-fn fit(jpeg: &[u8], w: u32, h: u32) -> Option<Fitted> {
+/// Crops a picture to the shape of the tile, around one point as far as the edges allow, and
+/// shrinks it to exactly `w` by `h`.
+fn fit(jpeg: &[u8], w: u32, h: u32, around: (u16, u16)) -> Option<Fitted> {
     let img = image::load_from_memory(jpeg).ok()?.into_rgb8();
     let (iw, ih) = img.dimensions();
     let (cw, ch) = if iw as u64 * h as u64 > ih as u64 * w as u64 {
@@ -86,7 +90,10 @@ fn fit(jpeg: &[u8], w: u32, h: u32) -> Option<Fitted> {
         (iw, (iw as u64 * h as u64 / w as u64) as u32)
     };
     let (cw, ch) = (cw.clamp(1, iw), ch.clamp(1, ih));
-    let crop = image::imageops::crop_imm(&img, (iw - cw) / 2, (ih - ch) / 2, cw, ch).to_image();
+    let start = |all: u32, part: u32, at: u16| {
+        (all as f32 * at as f32 / 1000.0 - part as f32 / 2.0).clamp(0.0, (all - part) as f32) as u32
+    };
+    let crop = image::imageops::crop_imm(&img, start(iw, cw, around.0), start(ih, ch, around.1), cw, ch).to_image();
     let img = image::imageops::resize(&crop, w, h, image::imageops::FilterType::Triangle);
     Some((Pixels::clone_from_slice(img.as_raw(), img.width(), img.height()), (iw as f32, ih as f32)))
 }
@@ -138,7 +145,7 @@ impl PreviewCache {
                         let original = if want.whole && cover.is_none() { original() } else { None };
                         cover.or(original).or_else(|| lib.preview(want.key).ok().flatten())
                     });
-                    let pixels = bytes.and_then(|b| if want.whole { inside(&b, want.w, want.h) } else { fit(&b, want.w, want.h) });
+                    let pixels = bytes.and_then(|b| if want.whole { inside(&b, want.w, want.h) } else { fit(&b, want.w, want.h, want.around) });
                     // The window has closed: stop.
                     if send.send((want, pixels)).is_err() {
                         return;
@@ -160,22 +167,25 @@ impl PreviewCache {
 
     /// The small preview at this size in screen pixels if it is ready. Otherwise asks for it.
     pub fn get(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
-        self.get_shaped(key, w, h).map(|p| p.0)
+        self.get_shaped(key, w, h, None).map(|p| p.0)
     }
 
-    /// Like `get`, with the size of the whole picture, to know what was cropped away.
-    pub fn get_shaped(&mut self, key: i64, w: u32, h: u32) -> Option<(Image, (f32, f32))> {
-        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: false, whole: false })
+    /// Like `get`, cropped around a face at this place (shares of the picture), and with the size
+    /// of the whole picture, to know what was cropped away.
+    pub fn get_shaped(&mut self, key: i64, w: u32, h: u32, face: Option<[f32; 4]>) -> Option<(Image, (f32, f32))> {
+        let share = |start: f32, length: f32| ((start + length / 2.0) * 1000.0).clamp(0.0, 1000.0) as u16;
+        let around = face.map_or(MIDDLE, |[x, y, w, h]| (share(x, w), share(y, h)));
+        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: false, whole: false, around })
     }
 
     /// The whole picture inside this size: the cover, else the original, else the small preview.
     pub fn get_whole(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
-        self.fetch(Want { key, w: w.clamp(1, 8000), h: h.clamp(1, 8000), cover: true, whole: true }).map(|p| p.0)
+        self.fetch(Want { key, w: w.clamp(1, 8000), h: h.clamp(1, 8000), cover: true, whole: true, around: MIDDLE }).map(|p| p.0)
     }
 
     /// Like `get`, from the large cover when there is one.
     pub fn get_cover(&mut self, key: i64, w: u32, h: u32) -> Option<Image> {
-        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: true, whole: false }).map(|p| p.0)
+        self.fetch(Want { key, w: w.clamp(1, 4000), h: h.clamp(1, 4000), cover: true, whole: false, around: MIDDLE }).map(|p| p.0)
     }
 
     fn fetch(&mut self, want: Want) -> Option<(Image, (f32, f32))> {

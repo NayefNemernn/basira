@@ -40,12 +40,14 @@ fn corners_fit_a_cropped_tile() {
     near(c, [95.9, 40.0, 21.3, 32.0]);
 }
 #[test]
-fn cropped_away_face_has_no_corners() {
-    assert_eq!(corners([0.45, 0.0, 0.1, 0.12], (4000.0, 3000.0), (213.0, 112.0), true), None);
+fn a_face_at_the_top_stays_in_the_tile() {
+    // The crop moves up to the edge of the picture, and no further.
+    near(corners([0.45, 0.0, 0.1, 0.12], (4000.0, 3000.0), (213.0, 112.0), true).unwrap(), [95.9, 0.0, 21.3, 19.2]);
+    // An unknown shape has no marks.
     assert_eq!(corners([0.4, 0.4, 0.1, 0.1], (0.0, 0.0), (213.0, 112.0), true), None);
-    // Partly cropped: the marks stay inside the tile.
-    let c = corners([0.45, 0.05, 0.1, 0.3], (4000.0, 3000.0), (213.0, 112.0), true).unwrap();
-    assert!(c[1] >= 0.0 && c[3] > 20.0, "{c:?}");
+    // A face taller than the tile: the marks stay inside it.
+    let c = corners([0.2, 0.05, 0.6, 0.9], (3000.0, 4000.0), (213.0, 112.0), true).unwrap();
+    assert!(c[1] >= 0.0 && c[1] + c[3] <= 112.0, "{c:?}");
 }
 #[test]
 fn corners_fit_a_whole_photo() {

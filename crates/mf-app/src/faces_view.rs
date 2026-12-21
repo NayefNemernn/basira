@@ -39,8 +39,8 @@ pub fn split(result: &PhotoResult, strong: f32, cut: f32) -> (Vec<MatchRow>, Vec
 }
 
 /// Where the corner marks go in a frame, as x, y, width and height, for a face at `place`
-/// (shares of the picture). `fill`: the picture is cropped to fill the frame, else it is shown
-/// whole. `None` if most of the face is cropped away.
+/// (shares of the picture). `fill`: the picture is cropped around the face to fill the frame, as
+/// `PreviewCache` does, else it is shown whole. `None` if the shape of the picture is unknown.
 pub fn corners(place: [f32; 4], picture: (f32, f32), frame: (f32, f32), fill: bool) -> Option<[f32; 4]> {
     if picture.0 < 1.0 || picture.1 < 1.0 {
         return None;
@@ -48,12 +48,19 @@ pub fn corners(place: [f32; 4], picture: (f32, f32), frame: (f32, f32), fill: bo
     let (sx, sy) = (frame.0 / picture.0, frame.1 / picture.1);
     let scale = if fill { sx.max(sy) } else { sx.min(sy) };
     let along = |start: f32, length: f32, picture: f32, frame: f32| {
-        let from = start * picture * scale + (frame - picture * scale) / 2.0;
+        let size = picture * scale;
+        // Around the face, but not past the edge of the picture.
+        let offset = if fill {
+            (frame / 2.0 - (start + length / 2.0) * size).clamp((frame - size).min(0.0), 0.0)
+        } else {
+            (frame - size) / 2.0
+        };
+        let from = start * size + offset;
         let to = from + length * picture * scale;
         let (a, b) = (from.clamp(0.0, frame), to.clamp(0.0, frame));
-        (a, b - a, (b - a) / (to - from).max(0.001))
+        (a, b - a)
     };
-    let (x, w, seen_x) = along(place[0], place[2], picture.0, frame.0);
-    let (y, h, seen_y) = along(place[1], place[3], picture.1, frame.1);
-    (seen_x * seen_y >= 0.4).then_some([x, y, w, h])
+    let (x, w) = along(place[0], place[2], picture.0, frame.0);
+    let (y, h) = along(place[1], place[3], picture.1, frame.1);
+    Some([x, y, w, h])
 }
