@@ -69,3 +69,15 @@ fn only_the_latest_search_is_answered() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(s.answer().is_none(), "the older search is never shown");
 }
+#[test]
+fn name_search_shows_people() {
+    let (_d, mut lib, _) = library(&["Drill/a.jpg", "Khaled list.pdf"]);
+    let key = lib.search("drill", KindFilter::All, 5).unwrap()[0].key;
+    let face = mf_core::helper::FoundFace { face: mf_core::engine::Face { x: 0.1, y: 0.1, w: 0.1, h: 0.1, points: [[0.0; 2]; 5], score: 0.9 }, print: [1; 128] };
+    let f = lib.put_faces(key, None, &[face]).unwrap();
+    let p = lib.edit(&mf_core::people::Edit::NewPerson(f)).unwrap().unwrap();
+    lib.edit(&mf_core::people::Edit::Name(p, "Khaled".into())).unwrap();
+    let r = run_search(&lib, &req("khal", KindFilter::All), 500).unwrap();
+    assert_eq!((r.people.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), r.total), (vec!["Khaled"], 1));
+    assert!(run_search(&lib, &req("drill", KindFilter::All), 500).unwrap().people.is_empty());
+}

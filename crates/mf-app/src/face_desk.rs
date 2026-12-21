@@ -6,7 +6,7 @@ use mf_core::face_store::FaceStore;
 use mf_core::grouping::{place_faces, unsure, Levels};
 use mf_core::helper::{Ask, Fault, FoundFace, Helper, HelperCommand};
 use mf_core::library::{FileRow, Library};
-use mf_core::people::{Edit, Person};
+use mf_core::people::{Edit, Person, Snapshot};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -30,6 +30,17 @@ pub enum FaceAsk {
     People { everyone: bool },
     Person(i64),
     Edit(Edit),
+    /// Names a person, unless another already has that name: then `SameName` asks first.
+    Name(i64, String),
+    /// Takes back the last correction.
+    Undo,
+}
+
+impl FaceAsk {
+    /// Changes something, so it is always done, in order.
+    fn changes(&self) -> bool {
+        matches!(self, FaceAsk::Edit(_) | FaceAsk::Name(..) | FaceAsk::Undo)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +61,10 @@ pub enum FaceAnswer {
     NoSuchPerson,
     /// The correction is saved. Holds the new person made by it, if any.
     Edited(Option<i64>),
+    /// Someone else has this name. Nothing was changed.
+    SameName { person: i64, name: String, other: Person },
+    Undone,
+    NothingToUndo,
     Failed(String),
 }
 
@@ -119,7 +134,7 @@ impl FaceDesk {
         std::thread::spawn(move || {
             let lib = Library::open(&lib_path, &password);
             drop(password);
-            let mut desk = Desk { lib, store, levels, helper: helper.map(|c| Helper::new(c, PHOTO_LIMIT)), looked: Vec::new() };
+            let mut desk = Desk { lib, store, levels, helper: helper.map(|c| Helper::new(c, PHOTO_LIMIT)), looked: Vec::new(), undo: None };
             while let Some((n, ask)) = next(&inner, &mut desk) {
                 desk.answer(ask, &mut |a| slots(&inner).answers.push((n, a)));
                 slots(&inner).correcting = false;
@@ -134,8 +149,8 @@ impl FaceDesk {
         let mut s = slots(&self.shared);
         s.latest += 1;
         let n = s.latest;
-        if !matches!(ask, FaceAsk::Edit(_)) {
-            s.asked.retain(|(_, a)| matches!(a, FaceAsk::Edit(_)));
+        if !ask.changes() {
+            s.asked.retain(|(_, a)| a.changes());
         }
         s.asked.push_back((n, ask));
         self.shared.1.notify_one();
@@ -148,7 +163,7 @@ impl FaceDesk {
         let start = Instant::now();
         loop {
             let s = slots(&self.shared);
-            if !s.correcting && !s.asked.iter().any(|(_, a)| matches!(a, FaceAsk::Edit(_))) {
+            if !s.correcting && !s.asked.iter().any(|(_, a)| a.changes()) {
                 return true;
             }
             drop(s);
@@ -177,10 +192,10 @@ fn next(shared: &Shared, desk: &mut Desk) -> Option<(u64, FaceAsk)> {
     let mut s = slots(shared);
     loop {
         if s.stop {
-            s.asked.retain(|(_, a)| matches!(a, FaceAsk::Edit(_)));
+            s.asked.retain(|(_, a)| a.changes());
         }
         if let Some(asked) = s.asked.pop_front() {
-            s.correcting = matches!(asked.1, FaceAsk::Edit(_));
+            s.correcting = asked.1.changes();
             return Some(asked);
         }
         if s.stop {
@@ -203,6 +218,8 @@ struct Desk {
     helper: Option<Helper>,
     /// The faces of the photo searched last.
     looked: Vec<FoundFace>,
+    /// How things were before the last correction.
+    undo: Option<Snapshot>,
 }
 
 fn place_of(f: &FoundFace) -> [f32; 4] {
@@ -225,7 +242,19 @@ impl Desk {
             },
             FaceAsk::People { everyone } => lib.people(everyone).map(|p| say(FaceAnswer::People(p))),
             FaceAsk::Person(id) => person(lib, &self.store, &self.levels, id, say),
-            FaceAsk::Edit(edit) => correct(lib, &self.store, &self.levels, &edit).map(|made| say(FaceAnswer::Edited(made))),
+            FaceAsk::Edit(edit) => {
+                correct(lib, &self.store, &self.levels, &edit, &mut self.undo).map(|made| say(FaceAnswer::Edited(made)))
+            }
+            FaceAsk::Name(person, name) => match lib.same_name(&name, person) {
+                Ok(Some(other)) => return say(FaceAnswer::SameName { person, name, other }),
+                Ok(None) => correct(lib, &self.store, &self.levels, &Edit::Name(person, name), &mut self.undo)
+                    .map(|made| say(FaceAnswer::Edited(made))),
+                Err(e) => Err(e),
+            },
+            FaceAsk::Undo => match self.undo.take() {
+                Some(before) => lib.restore(&before).map(|()| say(FaceAnswer::Undone)),
+                None => return say(FaceAnswer::NothingToUndo),
+            },
         };
         if let Err(e) = done {
             say(FaceAnswer::Failed(format!("The library could not be read or changed: {e}")));
@@ -340,8 +369,11 @@ fn person(lib: &Library, store: &FaceStore, levels: &Levels, id: i64, say: &mut 
     Ok(())
 }
 
-fn correct(lib: &mut Library, store: &FaceStore, levels: &Levels, edit: &Edit) -> rusqlite::Result<Option<i64>> {
-    let made = lib.edit(edit)?;
+fn correct(
+    lib: &mut Library, store: &FaceStore, levels: &Levels, edit: &Edit, undo: &mut Option<Snapshot>,
+) -> rusqlite::Result<Option<i64>> {
+    let (made, before) = lib.edit_undoable(edit)?;
+    *undo = Some(before);
     if let Edit::NotThis(faces, _) = edit {
         // They belong to someone: find out who now, not with the next scan.
         place_faces(lib, store, faces, levels)?;

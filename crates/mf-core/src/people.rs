@@ -64,7 +64,73 @@ pub enum Edit {
     Merge { keep: i64, others: Vec<i64> },
 }
 
+/// How everything a correction touches was before it, for Undo. Kept in memory only.
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    /// Face, person, sure.
+    faces: Vec<(i64, Option<i64>, bool)>,
+    rejected: Vec<(i64, i64)>,
+    /// The people whose rejections are held in full, whether or not they had any.
+    of: Vec<i64>,
+    /// Id, name, cover face, picture.
+    people: Vec<(i64, String, Option<i64>, Option<Vec<u8>>)>,
+}
+
+fn snapshot(tx: &Transaction, edit: &Edit) -> Result<Snapshot> {
+    let mut s = Snapshot::default();
+    let mut faces: Vec<i64> = Vec::new();
+    match edit {
+        Edit::Name(person, _) => s.of.push(*person),
+        Edit::Same(f, person) | Edit::NotThis(f, person) => {
+            faces.extend(f);
+            s.of.push(*person);
+        }
+        Edit::NewPerson(f) => faces.extend(f),
+        Edit::Merge { keep, others } => {
+            s.of.push(*keep);
+            s.of.extend(others);
+            for p in &s.of {
+                let of: Vec<i64> = tx.prepare_cached("SELECT id FROM faces WHERE person = ?")?.query_map([p], |r| r.get(0))?.collect::<Result<_>>()?;
+                faces.extend(of);
+            }
+        }
+    }
+    let mut rejected = std::collections::BTreeSet::new();
+    for f in &faces {
+        let was = tx
+            .prepare_cached("SELECT person, sure FROM faces WHERE id = ?")?
+            .query_row([f], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((person, sure)) = was else { continue };
+        // A person who loses the last face goes, with everything known about them.
+        s.of.extend(person);
+        s.faces.push((*f, person, sure));
+        for p in tx.prepare_cached("SELECT person FROM not_person WHERE face = ?")?.query_map([f], |r| r.get(0))? {
+            rejected.insert((*f, p?));
+        }
+    }
+    s.of.sort_unstable();
+    s.of.dedup();
+    for p in &s.of {
+        for f in tx.prepare_cached("SELECT face FROM not_person WHERE person = ?")?.query_map([p], |r| r.get(0))? {
+            rejected.insert((f?, *p));
+        }
+        let person = tx
+            .prepare_cached("SELECT id, name, cover_face, picture FROM people WHERE id = ?")?
+            .query_row([p], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        s.people.extend(person);
+    }
+    s.rejected = rejected.into_iter().collect();
+    Ok(s)
+}
+
 const FACE_COLUMNS: &str = "id, file, x, y, w, h, score, person, sure";
+
+/// A name as it is compared: one spelling, small letters, single spaces.
+fn simple(name: &str) -> String {
+    crate::library::normalise(name).to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 fn face_row(r: &Row) -> Result<StoredFace> {
     Ok(StoredFace {
@@ -395,6 +461,70 @@ impl Library {
         let made = apply(&tx, edit)?;
         tx.commit()?;
         Ok(made)
+    }
+
+    /// Makes a correction, and returns with it what `restore` needs to take it back.
+    pub fn edit_undoable(&mut self, edit: &Edit) -> Result<(Option<i64>, Snapshot)> {
+        let tx = self.transaction()?;
+        let before = snapshot(&tx, edit)?;
+        let made = apply(&tx, edit)?;
+        tx.commit()?;
+        Ok((made, before))
+    }
+
+    /// Puts everything back as it was. Faces of photos that went since then are left out.
+    pub fn restore(&mut self, s: &Snapshot) -> Result<()> {
+        let tx = self.transaction()?;
+        for (id, name, cover, picture) in &s.people {
+            tx.prepare_cached("INSERT OR REPLACE INTO people (id, name, cover_face, picture) VALUES (?, ?, ?, ?)")?
+                .execute(params![id, name, cover, picture])?;
+        }
+        for (face, person, sure) in &s.faces {
+            tx.prepare_cached("UPDATE faces SET person = ?, sure = ? WHERE id = ?")?.execute(params![person, sure, face])?;
+            tx.prepare_cached("DELETE FROM not_person WHERE face = ?")?.execute([face])?;
+        }
+        for p in &s.of {
+            tx.prepare_cached("DELETE FROM not_person WHERE person = ?")?.execute([p])?;
+        }
+        for (face, person) in &s.rejected {
+            tx.prepare_cached("INSERT OR IGNORE INTO not_person SELECT id, ?2 FROM faces WHERE id = ?1")?.execute([face, person])?;
+        }
+        tidy(&tx)?;
+        tx.commit()
+    }
+
+    /// Named people whose name, spelled in any of the usual ways, passes the test.
+    fn named(&self, fits: impl Fn(&str) -> bool) -> Result<Vec<Person>> {
+        let mut names = self.connection().prepare_cached("SELECT id, name, cover_face, picture IS NOT NULL FROM people WHERE name != ''")?;
+        let mut photos = self.connection().prepare_cached("SELECT count(DISTINCT file) FROM faces WHERE person = ?")?;
+        let mut found = Vec::new();
+        for p in names.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)))? {
+            let (id, name, cover_face, has_picture) = p?;
+            if fits(&simple(&name)) {
+                let photos = photos.query_row([id], |r| r.get::<_, i64>(0))? as u64;
+                found.push(Person { id, name, photos, cover_face, has_picture });
+            }
+        }
+        found.sort_by_key(|p| std::cmp::Reverse(p.photos));
+        Ok(found)
+    }
+
+    /// Named people whose name has this text in it, most photos first.
+    pub fn people_named(&self, text: &str) -> Result<Vec<Person>> {
+        let text = simple(text);
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.named(|name| name.contains(&text))
+    }
+
+    /// Another person who already has this name.
+    pub fn same_name(&self, name: &str, person: i64) -> Result<Option<Person>> {
+        let name = simple(name);
+        if name.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.named(|n| n == name)?.into_iter().find(|p| p.id != person))
     }
 
     /// The people for the People page: named ones by name, then the others, most photos first.

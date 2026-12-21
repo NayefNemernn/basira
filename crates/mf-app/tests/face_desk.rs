@@ -188,3 +188,33 @@ fn closing_waits_for_corrections() {
     assert!(desk.settle(Duration::from_secs(10)));
     assert_eq!(place.lib().people(true).unwrap()[0].name, "name 29");
 }
+#[test]
+fn undo_restores_not_this_person() {
+    let place = Place::new(&["a1.jpg", "a2.jpg", "b1.jpg"]);
+    let desk = place.desk();
+    let state = || { let lib = place.lib(); let people = lib.people(true).unwrap(); let faces: Vec<_> = people.iter().map(|p| lib.faces_of_person(p.id).unwrap()).collect(); (people, faces) };
+    let before = state();
+    let a = before.0[0].id;
+    let id = desk.ask(FaceAsk::Edit(Edit::NotThis(vec![before.1[0][0].id], a)));
+    answer(&desk, id, |x| matches!(x, FaceAnswer::Edited(_)).then_some(()));
+    assert_ne!(state(), before);
+    let id = desk.ask(FaceAsk::Undo);
+    answer(&desk, id, |x| matches!(x, FaceAnswer::Undone).then_some(()));
+    assert_eq!(state(), before);
+    // Only once.
+    let id = desk.ask(FaceAsk::Undo);
+    answer(&desk, id, |x| matches!(x, FaceAnswer::NothingToUndo).then_some(()));
+}
+#[test]
+fn same_name_asks_first() {
+    let place = Place::new(&["a1.jpg", "b1.jpg"]);
+    let desk = place.desk();
+    let people = place.lib().people(true).unwrap();
+    let (a, b) = (people[0].id, people[1].id);
+    let id = desk.ask(FaceAsk::Name(a, "أحمد".into()));
+    answer(&desk, id, |x| matches!(x, FaceAnswer::Edited(_)).then_some(()));
+    let id = desk.ask(FaceAsk::Name(b, "احمد".into()));
+    let other = answer(&desk, id, |x| match x { FaceAnswer::SameName { other, .. } => Some(other), _ => None });
+    assert_eq!(other.id, a);
+    assert_eq!(place.lib().people(true).unwrap().iter().find(|p| p.id == b).unwrap().name, "", "nothing is changed before the answer");
+}

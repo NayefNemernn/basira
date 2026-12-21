@@ -211,3 +211,76 @@ fn newer_library_is_refused() {
     assert!(e.to_string().contains("newer version of Basira"));
     assert!(before == std::fs::read(&path).unwrap(), "unchanged");
 }
+
+/// Everything about people, to compare before and after.
+fn everything(lib: &Library, keys: &[i64]) -> (Vec<mf_core::people::Person>, Vec<mf_core::people::StoredFace>, Vec<Vec<i64>>) {
+    let faces: Vec<_> = keys.iter().flat_map(|k| lib.faces_of(*k).unwrap()).collect();
+    let rejected = faces.iter().map(|f| lib.rejected(f.id).unwrap()).collect();
+    (lib.people(true).unwrap(), faces, rejected)
+}
+#[test]
+fn undo_restores_a_merge() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 6);
+    let ids = one_each(&mut lib, &keys);
+    let (a, b) = (new_person(&mut lib, &ids[..3]), new_person(&mut lib, &ids[3..5]));
+    lib.edit(&Edit::Name(a, "Khaled".into())).unwrap();
+    lib.edit(&Edit::Name(b, "Omar".into())).unwrap();
+    lib.edit(&Edit::NotThis(vec![ids[5]], b)).unwrap();
+    let before = everything(&lib, &keys);
+    let (_, undo) = lib.edit_undoable(&Edit::Merge { keep: a, others: vec![b] }).unwrap();
+    assert_ne!(everything(&lib, &keys), before);
+    lib.restore(&undo).unwrap();
+    assert_eq!(everything(&lib, &keys), before);
+}
+#[test]
+fn undo_restores_every_other_correction() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 6);
+    let ids = one_each(&mut lib, &keys);
+    let (a, b) = (new_person(&mut lib, &ids[..3]), new_person(&mut lib, &ids[3..5]));
+    lib.edit(&Edit::Name(a, "Khaled".into())).unwrap();
+    let before = everything(&lib, &keys);
+    for edit in [
+        Edit::NotThis(vec![ids[0], ids[1]], a),
+        Edit::NewPerson(vec![ids[2]]),
+        // The last faces of an unnamed person, who then goes.
+        Edit::Same(vec![ids[3], ids[4]], a),
+        Edit::Name(b, "Omar".into()),
+        Edit::Same(vec![ids[5]], b),
+    ] {
+        let (_, undo) = lib.edit_undoable(&edit).unwrap();
+        assert_ne!(everything(&lib, &keys), before, "{edit:?}");
+        lib.restore(&undo).unwrap();
+        assert_eq!(everything(&lib, &keys), before, "{edit:?}");
+    }
+}
+#[test]
+fn undo_leaves_out_photos_that_went() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 3);
+    let ids = one_each(&mut lib, &keys);
+    let a = new_person(&mut lib, &ids);
+    let (_, undo) = lib.edit_undoable(&Edit::NotThis(ids.clone(), a)).unwrap();
+    lib.remove_keys(&[keys[0]]).unwrap();
+    lib.restore(&undo).unwrap();
+    assert_eq!(lib.person_files(a).unwrap().len(), 2);
+    assert!(lib.face(ids[0]).unwrap().is_none());
+}
+#[test]
+fn people_are_found_by_name() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 3);
+    let ids = one_each(&mut lib, &keys);
+    let (a, b) = (new_person(&mut lib, &ids[..2]), new_person(&mut lib, &ids[2..]));
+    lib.edit(&Edit::Name(a, "أحمد خالد".into())).unwrap();
+    lib.edit(&Edit::Name(b, "Omar".into())).unwrap();
+    let found = |t: &str| lib.people_named(t).unwrap().iter().map(|p| (p.id, p.photos)).collect::<Vec<_>>();
+    assert_eq!(found("احمد"), [(a, 2)]);
+    assert_eq!(found("OMA"), [(b, 1)]);
+    assert!(found("  ").is_empty() && found("***").is_empty() && found("x").is_empty());
+    assert_eq!(lib.same_name("احمد خالد ", b).unwrap().map(|p| p.id), Some(a));
+    assert!(lib.same_name("أحمد", b).unwrap().is_none(), "only the whole name");
+    assert!(lib.same_name("omar", b).unwrap().is_none(), "not the person's own");
+    assert!(lib.same_name("", a).unwrap().is_none());
+}

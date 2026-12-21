@@ -55,3 +55,28 @@ fn corners_fit_a_whole_photo() {
     let c = corners([0.5, 0.5, 0.2, 0.1], (3000.0, 4000.0), (1000.0, 800.0), false).unwrap();
     near(c, [500.0, 400.0, 120.0, 80.0]);
 }
+#[test]
+fn poster_grid_draws_only_what_shows() {
+    let g = mf_app::faces_view::poster_grid(10_000, 1208.0);
+    let most = (g.height() - 610.0) as i64;
+    for scroll in (0..=most).step_by(997) {
+        let seen = g.visible(scroll as f64, 610.0);
+        assert!((4..=12).contains(&seen.len()), "{} at {scroll}", seen.len());
+        for (_, [x, y, w, h]) in &seen {
+            assert!(*x >= 0.0 && x + w <= 1208.5 && y + h > 0.0 && *y < 610.0);
+            assert!((h / w - 4.0 / 3.0).abs() < 0.01, "3 wide by 4 high");
+        }
+    }
+    assert_eq!(g.visible(g.height() - 610.0, 610.0).last().unwrap().0, 9_999);
+    assert!(mf_app::faces_view::poster_grid(0, 1208.0).visible(0.0, 610.0).is_empty());
+}
+#[test]
+fn poster_grid_is_two_wide_when_narrow() {
+    let across = |w| { let v = mf_app::faces_view::poster_grid(20, w).visible(0.0, 100.0); v.len() };
+    assert_eq!((across(728.0), across(1208.0)), (2, 4));
+}
+#[test]
+fn named_months_light_up() {
+    // Months 5 to 9 on the timeline; the person is in 6 and 9.
+    assert_eq!(mf_app::faces_view::lit_months(5, 5, &[9, 6, 6, 40]), [false, true, false, false, true]);
+}

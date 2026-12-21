@@ -1,6 +1,7 @@
 //! Name and type search, run on its own thread so typing never waits for it.
 
 use mf_core::library::{KindFilter, Library};
+use mf_core::people::Person;
 use mf_core::rows::{rows_from, ClosedRow};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -14,6 +15,8 @@ pub struct SearchRequest {
 #[derive(Clone, Debug, Default)]
 pub struct SearchResult {
     pub rows: Vec<ClosedRow>,
+    /// People with the searched text in their name, at most `PEOPLE`.
+    pub people: Vec<Person>,
     /// Files found, at most the limit.
     pub total: usize,
     /// More files match than were shown.
@@ -27,9 +30,13 @@ pub fn run_search(lib: &Library, req: &SearchRequest, limit: usize) -> rusqlite:
     let truncated = hits.len() > limit;
     hits.truncate(limit);
     let total = hits.len();
-    Ok(SearchResult { rows: rows_from(hits), total, truncated })
+    let mut people = lib.people_named(&req.text)?;
+    people.truncate(PEOPLE);
+    Ok(SearchResult { rows: rows_from(hits), people, total, truncated })
 }
 
+/// People shown at most.
+pub const PEOPLE: usize = 8;
 /// Results shown at most.
 pub const LIMIT: usize = 500;
 
