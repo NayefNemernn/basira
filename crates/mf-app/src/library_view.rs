@@ -170,7 +170,7 @@ struct Group {
 pub struct View {
     pub(crate) lib: Library,
     pub(crate) cache: PreviewCache,
-    desk: Rc<FaceDesk>,
+    pub(crate) desk: Rc<FaceDesk>,
     pub(crate) faces: Faces,
     pub(crate) people: People,
     rows: HashMap<usize, Vec<ClosedRow>>,
@@ -181,6 +181,12 @@ pub struct View {
     months: Vec<(i64, u64)>,
     drawn: Option<(SharedString, i64, i64, u32, u32, u64)>,
     pub(crate) version: u64,
+    /// The user wants faces found, and has been asked.
+    pub(crate) faces_on: bool,
+    pub(crate) faces_answered: bool,
+    /// The AI files are there and unchanged.
+    pub(crate) ai_ready: bool,
+    deleted: u64,
     last_changed: u64,
     row_model: Rc<VecModel<RowItem>>,
     tile_model: Rc<VecModel<TileItem>>,
@@ -211,7 +217,10 @@ fn kind_filter(i: i32) -> KindFilter {
 }
 
 impl View {
-    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher, desk: FaceDesk, levels: Levels) -> View {
+    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher, desk: FaceDesk, levels: Levels, ai_ready: bool) -> View {
+        let faces_on = lib.faces_on().unwrap_or(false);
+        let faces_answered = lib.faces_answered().unwrap_or(true);
+        ui.set_faces_on(faces_on);
         let desk = Rc::new(desk);
         let faces = Faces::new(ui, desk.clone(), levels);
         let people = People::new(ui, desk.clone());
@@ -235,6 +244,10 @@ impl View {
             desk,
             faces,
             people,
+            faces_on,
+            faces_answered,
+            ai_ready,
+            deleted: 0,
             rows: HashMap::new(),
             row_count: 0,
             scroll: 0.0,
@@ -262,6 +275,7 @@ impl View {
             checked: 1.0,
         };
         view.reload(ui);
+        view.show_faces_note(ui, "".into());
         view
     }
 
@@ -347,6 +361,11 @@ impl View {
         if let Some(id) = self.faces.matched_person() {
             self.open_person(ui, id);
         }
+    }
+
+    pub(crate) fn close_group(&mut self) {
+        self.group = None;
+        self.photo = None;
     }
 
     fn library_height(&self) -> f64 {
@@ -534,6 +553,19 @@ impl View {
             self.reload(ui);
         }
         ui.set_has_folders(!p.roots.is_empty());
+        self.faces_answered |= p.faces_on;
+        if p.faces_deleted != self.deleted {
+            self.deleted = p.faces_deleted;
+            self.show_faces_note(ui, ui.global::<crate::Words>().get_deleted());
+        } else if let Some(fault) = &p.faces_fault {
+            self.show_faces_note(ui, fault.as_str().into());
+        }
+        // Once per library, when there is something to look at and nothing else is asked.
+        let free = ui.get_page() == "library" && ui.get_question().is_empty() && ui.get_panel().is_empty();
+        if !self.faces_answered && self.ai_ready && free && p.total_photos > 0 {
+            self.faces_answered = true;
+            self.ask_about_faces(ui, None);
+        }
         let scanning = p.step != Step::Idle;
         let checked = p.checked_share(None);
         if (scanning, (checked * 100.0) as i32) != (self.scanning, (self.checked * 100.0) as i32) {
@@ -557,8 +589,12 @@ impl View {
     fn memory(&mut self) -> Option<u64> {
         let me = sysinfo::get_current_pid().ok()?;
         let system = self.system.as_mut()?;
-        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[me]), false);
-        system.process(me).map(|p| p.memory())
+        // With the helpers, which are part of Basira too.
+        let mut all = vec![me];
+        all.extend(mf_core::helper::helper_ids().into_iter().map(sysinfo::Pid::from_u32));
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&all), true);
+        system.process(me)?;
+        Some(all.iter().filter_map(|id| system.process(*id)).map(|p| p.memory()).sum())
     }
 
     pub fn draw(&mut self, ui: &App) {
@@ -836,6 +872,7 @@ pub fn scan_line(p: &Progress) -> String {
             p.per_second
         ),
     };
+    let drives = if p.faces_on && p.faces_fault.is_some() { format!("{drives} · Faces cannot be found right now") } else { drives };
     let paused = if p.paused { " · Paused" } else { "" };
     format!("{step}{drives}{paused}")
 }
@@ -849,6 +886,9 @@ pub fn details(p: &Progress, memory: Option<u64>) -> Vec<(String, String)> {
         ("Previews".to_string(), format!("{} of {} ({share}%)", count_text(p.previewed), count_text(p.total_photos))),
         ("Speed".to_string(), format!("{:.0} photos a second", p.per_second)),
         ("Could not be read".to_string(), count_text(p.failed)),
+        ("Photos checked for faces".to_string(), if p.faces_on { format!("{} of {}", count_text(p.faces_done), count_text(p.faces_total)) } else { "Turned off".into() }),
+        ("Faces found".to_string(), count_text(p.faces_found)),
+        ("Could not be checked for faces".to_string(), count_text(p.faces_failed)),
         ("Memory used".to_string(), memory.map_or("unknown".into(), size_text)),
     ];
     for r in &p.roots {

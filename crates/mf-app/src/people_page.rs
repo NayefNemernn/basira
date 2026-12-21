@@ -6,6 +6,7 @@ use crate::{App, FaceTile, HeadItem, PosterItem, RowItem, Words};
 use mf_app::face_desk::{FaceAnswer, FaceAsk, FaceDesk, PersonPage, ScoredFile};
 use mf_app::faces_view::{face_grid, match_rows, poster_grid, MatchRow};
 use mf_core::people::{Edit, Person};
+use mf_core::worker::Order;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -28,6 +29,9 @@ enum Asking {
     AllCorrect { faces: Vec<i64>, person: i64 },
     SameName { person: i64, name: String, other: i64 },
     KeepName(Vec<Person>),
+    /// Whether to find faces at all, and the photo to search for afterwards.
+    FindFaces(Option<std::path::PathBuf>),
+    DeleteFaces,
 }
 
 struct Open {
@@ -58,8 +62,8 @@ pub struct People {
     /// When the page was last read, and whether the scan has saved more since.
     read: Instant,
     stale: bool,
-    /// Corrections were made: the scan's thread should place loose faces and make portraits.
-    corrected: bool,
+    /// What the scan's thread should do: after corrections, place loose faces and make portraits.
+    orders: Vec<Order>,
     posters: Rc<VecModel<PosterItem>>,
     heads: Rc<VecModel<HeadItem>>,
     unsure: Rc<VecModel<FaceTile>>,
@@ -83,7 +87,7 @@ impl People {
             undo_until: None,
             read: Instant::now(),
             stale: false,
-            corrected: false,
+            orders: Vec::new(),
             posters: Rc::default(),
             heads: Rc::default(),
             unsure: Rc::default(),
@@ -137,9 +141,9 @@ impl People {
         self.read();
     }
 
-    /// Whether corrections were made since the last call.
-    pub fn take_corrected(&mut self) -> bool {
-        std::mem::take(&mut self.corrected)
+    /// Orders for the scan since the last call.
+    pub fn take_orders(&mut self) -> Vec<Order> {
+        std::mem::take(&mut self.orders)
     }
 
     /// Still working on an answer. For the development script.
@@ -180,12 +184,12 @@ impl People {
                 match answer {
                     FaceAnswer::Edited(_) => {
                         self.undo_until = Some(Instant::now() + UNDO);
-                        self.corrected = true;
+                        self.orders.push(Order::People);
                         self.read();
                     }
                     FaceAnswer::Undone | FaceAnswer::NothingToUndo => {
                         self.undo_until = None;
-                        self.corrected = true;
+                        self.orders.push(Order::People);
                         self.read();
                     }
                     FaceAnswer::SameName { person, name, other } => {
@@ -422,9 +426,70 @@ impl View {
                     self.join(ui, people[i].id, people.iter().map(|p| p.id).collect());
                 }
             }
+            Some(Asking::FindFaces(search)) => {
+                self.set_faces(ui, i == 0);
+                if let (0, Some(path)) = (i, search) {
+                    self.search_photo(ui, path);
+                }
+            }
+            Some(Asking::DeleteFaces) if i == 0 => self.forget_faces(ui),
             _ => {}
         }
         self.redraw(ui);
+    }
+
+    /// Asks whether faces should be found: once per library, and when a search needs it.
+    pub(crate) fn ask_about_faces(&mut self, ui: &App, search: Option<std::path::PathBuf>) {
+        let words = ui.global::<Words>();
+        let answers = vec![words.get_find_faces(), words.get_not_now()];
+        self.people.ask_user(ui, Asking::FindFaces(search), words.get_faces_question().into(), answers);
+    }
+
+    pub fn toggle_faces(&mut self, ui: &App) {
+        self.set_faces(ui, !self.faces_on);
+    }
+
+    fn set_faces(&mut self, ui: &App, on: bool) {
+        self.faces_on = on;
+        self.faces_answered = true;
+        ui.set_faces_on(on);
+        self.show_faces_note(ui, "".into());
+        self.people.orders.push(Order::Faces(on));
+    }
+
+    /// Trouble with the AI files is always said, before anything else.
+    pub(crate) fn show_faces_note(&self, ui: &App, note: SharedString) {
+        ui.set_faces_note(if self.ai_ready { note } else { ui.global::<Words>().get_faces_damaged() });
+    }
+
+    pub fn delete_faces(&mut self, ui: &App) {
+        let words = ui.global::<Words>();
+        let answers = vec![words.get_delete_yes(), words.get_cancel()];
+        self.people.ask_user(ui, Asking::DeleteFaces, words.get_delete_question().into(), answers);
+    }
+
+    /// Lets go of everything about faces in the window, and orders the rest deleted.
+    fn forget_faces(&mut self, ui: &App) {
+        self.desk.ask(FaceAsk::Forget);
+        self.faces_on = false;
+        self.faces_answered = true;
+        ui.set_faces_on(false);
+        self.faces.close(ui);
+        self.cache.forget_faces();
+        self.close_group();
+        let p = &mut self.people;
+        (p.list, p.open, p.undo_until, p.asked) = (None, None, None, 0);
+        p.chosen.clear();
+        p.edits.clear();
+        for m in [&p.unsure, &p.faces] {
+            update(m, Vec::new());
+        }
+        update(&p.posters, Vec::new());
+        ui.set_person_portrait(Image::default());
+        ui.set_person_name("".into());
+        p.orders.push(Order::DeleteFaces);
+        self.show_faces_note(ui, ui.global::<Words>().get_deleting());
+        ui.set_page("library".into());
     }
 
     pub fn undo(&mut self, ui: &App) {
@@ -459,7 +524,7 @@ impl View {
         ui.set_people_chosen(p.chosen.len() as i32);
         let list = p.list.as_deref().unwrap_or_default();
         if p.list.is_some() {
-            let message = if !list.is_empty() { "".into() } else if p.everyone { words.get_no_faces() } else { words.get_no_people() };
+            let message = if !list.is_empty() { "".into() } else if !self.faces_on { words.get_faces_off() } else if p.everyone { words.get_no_faces() } else { words.get_no_people() };
             ui.set_people_message(message);
         }
         let mut items = Vec::new();

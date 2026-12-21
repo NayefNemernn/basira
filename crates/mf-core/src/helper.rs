@@ -217,10 +217,11 @@ pub const FLAG: &str = "--helper";
 /// Acts as the helper if the program was started as one. Returns the exit code when it is done,
 /// or `None` if this is an ordinary start.
 pub fn run_if_asked(args: &[OsString], before: &dyn Fn(&Ask)) -> Option<i32> {
-    let [flag, runtime, models, priority, ..] = args else { return None };
-    if flag != FLAG {
+    if args.first()? != FLAG {
         return None;
     }
+    // Never an ordinary start with a window, whatever else is missing.
+    let [_, runtime, models, priority, ..] = args else { return Some(2) };
     let ai = AiFiles { runtime: runtime.into(), models: models.into() };
     // A crash is reported to the app by the helper ending; nothing is written about the photo.
     std::panic::set_hook(Box::new(|_| {}));
@@ -252,9 +253,18 @@ struct Running {
     answers: Receiver<Answer>,
 }
 
+/// The helper processes running right now, to count their memory with the app's.
+static IDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+pub fn helper_ids() -> Vec<u32> {
+    IDS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 impl Drop for Running {
     /// The helper only reads, so it can be ended at any moment.
     fn drop(&mut self) {
+        let id = self.child.id();
+        IDS.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != id);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -345,5 +355,6 @@ fn start(command: &HelperCommand) -> io::Result<Running> {
             }
         }
     })?;
+    IDS.lock().unwrap_or_else(|e| e.into_inner()).push(child.id());
     Ok(Running { child, input, answers })
 }

@@ -9,14 +9,14 @@ use mf_app::preview_cache::PreviewCache;
 use mf_app::settings::{space_warning, Settings};
 use mf_core::face_store::FaceStore;
 use mf_core::grouping::Levels;
-use mf_core::helper::HelperCommand;
+use mf_core::helper::{AiFiles, HelperCommand};
 use mf_core::library::{Library, OpenError};
 use mf_core::worker::{Order, Worker};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::ComponentHandle;
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 slint::include_modules!();
@@ -48,6 +48,8 @@ fn main() {
     if let Some(code) = mf_core::helper::run_if_asked(&args, &|_| {}) {
         std::process::exit(code);
     }
+
+    std::thread::spawn(ai);
 
     // Software drawing works on every PC, old ones included. MF_RENDERER can choose another.
     let renderer = std::env::var("MF_RENDERER").unwrap_or_else(|_| "software".into());
@@ -215,6 +217,8 @@ fn main() {
     on!(on_person_all_correct, |v, ui| v.all_correct(ui));
     on!(on_question_answered, |v, ui, i| v.question_answered(ui, i.max(0) as usize));
     on!(on_undo, |v, ui| v.undo(ui));
+    on!(on_toggle_faces, |v, ui| v.toggle_faces(ui));
+    on!(on_delete_faces, |v, ui| v.delete_faces(ui));
     on!(on_open_found_person, |v, ui, i| v.open_found_person(ui, i.max(0) as usize));
     on!(on_open_matched_person, |v, ui| v.open_matched_person(ui));
     // A picture dropped anywhere on the window is searched for.
@@ -261,9 +265,9 @@ fn main() {
             with_state(|s| {
                 let Some(v) = &mut s.view else { return };
                 v.tick(&ui);
-                if v.people.take_corrected() {
+                for order in v.people.take_orders() {
                     if let Some(w) = &s.worker {
-                        w.send(Order::People);
+                        w.send(order);
                     }
                 }
             })
@@ -309,9 +313,19 @@ fn search_photo(ui: App, path: PathBuf) {
 /// This program started as a helper, if the AI files are there. Helpers of the scan give way to
 /// everything else.
 fn helper(low_priority: bool) -> Option<HelperCommand> {
-    let program = std::env::current_exe().ok()?;
-    let ai = ai_files::find(program.parent()?)?;
-    Some(HelperCommand::new(program, &ai, low_priority))
+    Some(HelperCommand::new(std::env::current_exe().ok()?, ai()?, low_priority))
+}
+
+/// The AI files, if they are there and exactly those Basira was made with. The first call reads
+/// all of them; it is made while the user types the password.
+fn ai() -> Option<&'static AiFiles> {
+    static AI: OnceLock<Option<AiFiles>> = OnceLock::new();
+    AI.get_or_init(|| {
+        let files = ai_files::find(std::env::current_exe().ok()?.parent()?)?;
+        ai_files::check(&files).ok()?;
+        Some(files)
+    })
+    .as_ref()
 }
 
 fn show_settings(ui: &App, settings: &Settings) {
@@ -344,6 +358,8 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
         } else {
             Library::open(&file, &password)
         };
+        // Waited for here, not on the display thread.
+        let ai_ready = ai().is_some();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_lock_busy(false);
@@ -355,7 +371,7 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                     let store: Arc<FaceStore> = Arc::default();
                     let levels = Levels::DEFAULT;
                     let desk = FaceDesk::start(file.clone(), password.clone(), store.clone(), helper(false), levels);
-                    let view = View::new(&ui, lib, cache, searcher, desk, levels);
+                    let view = View::new(&ui, lib, cache, searcher, desk, levels, ai_ready);
                     with_state(|s| {
                         s.worker = Some(Worker::start_with(file, password, store, helper(true)));
                         s.view = Some(view);
@@ -517,6 +533,13 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
             "all-correct" => ui.invoke_person_all_correct(),
             "question" => ui.invoke_question_answered(number as i32),
             "undo" => ui.invoke_undo(),
+            "toggle-faces" => ui.invoke_toggle_faces(),
+            "delete-faces" => ui.invoke_delete_faces(),
+            "wait-question" => {
+                if ui.get_question().is_empty() {
+                    next = at;
+                }
+            }
             "matched-person" => ui.invoke_open_matched_person(),
             "slide" => {
                 ui.set_faces_slider(number);

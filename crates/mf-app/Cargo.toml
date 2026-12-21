@@ -21,6 +21,7 @@ pollster = "=1.0.3"
 open = { version = "=5.4.5", default-features = false }
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 rusqlite = { version = "=0.44.0", default-features = false }
+sha2 = { version = "=0.10.9", default-features = false }
 
 [build-dependencies]
 slint-build = "=1.19.1"

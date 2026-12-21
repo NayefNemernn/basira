@@ -218,3 +218,17 @@ fn same_name_asks_first() {
     assert_eq!(other.id, a);
     assert_eq!(place.lib().people(true).unwrap().iter().find(|p| p.id == b).unwrap().name, "", "nothing is changed before the answer");
 }
+#[test]
+fn forgetting_leaves_nothing_to_undo_or_look_for() {
+    let place = Place::new(&["a1.jpg"]);
+    let desk = place.desk();
+    let id = desk.ask(FaceAsk::Photo(face_photo("a2.jpg")));
+    found(&desk, id);
+    let person = place.lib().people(true).unwrap()[0].id;
+    desk.ask(FaceAsk::Edit(Edit::Name(person, "Khaled".into())));
+    desk.ask(FaceAsk::Forget);
+    let id = desk.ask(FaceAsk::Undo);
+    answer(&desk, id, |x| matches!(x, FaceAnswer::NothingToUndo).then_some(()));
+    let id = desk.ask(FaceAsk::Look(0));
+    answer(&desk, id, |x| matches!(x, FaceAnswer::NoFace).then_some(()));
+}

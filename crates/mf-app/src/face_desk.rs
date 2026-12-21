@@ -34,12 +34,14 @@ pub enum FaceAsk {
     Name(i64, String),
     /// Takes back the last correction.
     Undo,
+    /// All face data is being deleted: nothing of it may stay in memory here.
+    Forget,
 }
 
 impl FaceAsk {
     /// Changes something, so it is always done, in order.
     fn changes(&self) -> bool {
-        matches!(self, FaceAsk::Edit(_) | FaceAsk::Name(..) | FaceAsk::Undo)
+        matches!(self, FaceAsk::Edit(_) | FaceAsk::Name(..) | FaceAsk::Undo | FaceAsk::Forget)
     }
 }
 
@@ -251,6 +253,11 @@ impl Desk {
                     .map(|made| say(FaceAnswer::Edited(made))),
                 Err(e) => Err(e),
             },
+            FaceAsk::Forget => {
+                self.undo = None;
+                self.looked.clear();
+                return;
+            }
             FaceAsk::Undo => match self.undo.take() {
                 Some(before) => lib.restore(&before).map(|()| say(FaceAnswer::Undone)),
                 None => return say(FaceAnswer::NothingToUndo),
@@ -272,7 +279,7 @@ fn photo(
         return Ok(());
     }
     let Some(helper) = helper else {
-        say(FaceAnswer::Failed("The face files are missing. Unzip Basira again.".into()));
+        say(FaceAnswer::Failed("The face files are missing or damaged. Unzip Basira again.".into()));
         return Ok(());
     };
     let ask = Ask { path: path.to_path_buf(), faces: Some(Look::Once), ..Ask::default() };

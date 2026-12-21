@@ -124,6 +124,10 @@ export component App inherits Window {
     in property <[string]> question-answers;
     callback question-answered(int);
     in property <bool> undo-shown;
+    in property <bool> faces-on;
+    in property <string> faces-note;
+    callback toggle-faces();
+    callback delete-faces();
     callback undo();
     in property <[bool]> months-lit;
     in property <[PosterItem]> search-people;
@@ -346,10 +350,10 @@ export component App inherits Window {
         }
 
         if root.undo-shown && root.page != "photo": Rectangle {
-            x: (parent.width - self.width) / 2; y: parent.height - 118px - 62px; width: 190px; height: 46px;
+            x: (parent.width - self.width) / 2; y: parent.height - 118px + 3px; width: 160px; height: 34px;
             background: Theme.panel; border-width: 1px; border-color: #444444;
-            Text { x: 20px; text: Words.done; color: Theme.text; font-size: 15px; }
-            Link { x: 110px; width: self.min-width; text: Words.undo; clicked => { root.undo(); } }
+            Text { x: 16px; text: Words.done; color: Theme.text; font-size: 15px; }
+            Link { x: 94px; width: self.min-width; text: Words.undo; clicked => { root.undo(); } }
         }
 
         if root.page == "photo": PhotoPage {
@@ -406,7 +410,7 @@ export component App inherits Window {
             x: parent.width - self.width;
             title: Words.settings;
             close => { root.panel = ""; }
-            VerticalLayout {
+            Flickable { content-height: settings.preferred-height; settings := VerticalLayout {
                 alignment: start;
                 spacing: 10px;
                 Text { text: Words.index-folder; color: Theme.text; font-size: 15px; font-weight: 500; }
@@ -420,7 +424,13 @@ export component App inherits Window {
                     alignment: start;
                     Outlined { text: root.motion ? Words.motion-on : Words.motion-off; clicked => { root.toggle-motion(); } }
                 }
-            }
+                Rectangle { height: 18px; }
+                Text { text: Words.faces; color: Theme.text; font-size: 15px; font-weight: 500; }
+                Text { text: Words.faces-line; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout { alignment: start; Outlined { text: root.faces-on ? Words.faces-find-on : Words.faces-find-off; clicked => { root.toggle-faces(); } } }
+                HorizontalLayout { alignment: start; Outlined { text: Words.faces-delete; clicked => { root.delete-faces(); } } }
+                if root.faces-note != "": Text { text: root.faces-note; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+            } }
         }
     }
 

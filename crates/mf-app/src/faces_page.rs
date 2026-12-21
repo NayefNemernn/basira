@@ -159,13 +159,20 @@ impl Faces {
         }
     }
 
+    /// Lets go of the searched photo and its results.
+    pub fn close(&mut self, ui: &App) {
+        self.search = None;
+        ui.set_faces_picture(Image::default());
+        ui.set_faces_face(Image::default());
+        update(&self.marks, Vec::new());
+        update(&self.rows, Vec::new());
+    }
+
     /// Takes in the desk's answers. Returns whether the page changed.
     pub fn tick(&mut self, ui: &App, answers: &[(u64, FaceAnswer)]) -> bool {
         // The searched photo is let go of as soon as its page is left.
         if self.search.is_some() && !matches!(ui.get_page().as_str(), "faces" | "group" | "photo" | "person") {
-            self.search = None;
-            ui.set_faces_picture(Image::default());
-            ui.set_faces_face(Image::default());
+            self.close(ui);
         }
         let mut changed = false;
         let mut sort = false;
@@ -252,6 +259,11 @@ fn files(rows: &[MatchRow]) -> u64 {
 
 impl View {
     pub fn search_photo(&mut self, ui: &App, path: PathBuf) {
+        // Nothing is known to search in until the user agrees to finding faces.
+        if !self.faces_on && self.faces.found == 0 && self.ai_ready {
+            self.ask_about_faces(ui, Some(path));
+            return;
+        }
         ui.set_faces_slider(1.0);
         ui.set_faces_choosing(false);
         ui.set_faces_has_face(false);

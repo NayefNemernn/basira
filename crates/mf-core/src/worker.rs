@@ -48,8 +48,10 @@ pub enum Order {
     /// Make this folder's previews before any others: the added location's id and the folder
     /// inside it, with `/` between names.
     FolderFirst(i64, String),
-    /// Find faces, or stop and delete all face data.
+    /// Find faces, or stop finding them and keep what is known.
     Faces(bool),
+    /// Stop, and delete every face, name and correction.
+    DeleteFaces,
     /// People were corrected: place loose faces and make missing pictures.
     People,
     Stop,
@@ -85,6 +87,12 @@ pub struct Progress {
     pub faces_found: u64,
     /// Photos the face AI ran on in the latest scan.
     pub faces_looked: u64,
+    /// Photos whose faces could not be looked for.
+    pub faces_failed: u64,
+    /// The user wants faces to be found.
+    pub faces_on: bool,
+    /// How often all face data was deleted since the start.
+    pub faces_deleted: u64,
     /// Why faces cannot be found right now.
     pub faces_fault: Option<String>,
     /// Scans finished since the start.
@@ -117,6 +125,14 @@ impl Progress {
     }
 }
 
+/// What the user wants done about faces.
+#[derive(Clone, Copy, PartialEq)]
+enum Wish {
+    On,
+    Off,
+    Delete,
+}
+
 #[derive(Default)]
 struct Control {
     paused: bool,
@@ -124,7 +140,7 @@ struct Control {
     add: Vec<PathBuf>,
     rescan: bool,
     first: VecDeque<(i64, String)>,
-    faces: Option<bool>,
+    faces: Option<Wish>,
     people: bool,
 }
 
@@ -194,7 +210,10 @@ impl Worker {
         match order {
             Order::AddRoot(path) => c.add.push(path),
             Order::Rescan => c.rescan = true,
-            Order::Faces(on) => c.faces = Some(on),
+            // A deletion that was asked for happens, whatever is ordered before it is done.
+            Order::Faces(_) if c.faces == Some(Wish::Delete) => {}
+            Order::Faces(on) => c.faces = Some(if on { Wish::On } else { Wish::Off }),
+            Order::DeleteFaces => c.faces = Some(Wish::Delete),
             Order::People => c.people = true,
             Order::Pause => c.paused = true,
             Order::Resume => c.paused = false,
@@ -460,7 +479,10 @@ impl Faces {
     fn count(&self, lib: &Library, report: &mut Report) -> rusqlite::Result<()> {
         let (done, all, found) = lib.face_counts()?;
         let on = lib.faces_on()?;
-        (report.now.faces_done, report.now.faces_total, report.now.faces_found) = if on { (done, all, found) } else { (0, 0, 0) };
+        // Turned off, nothing is being looked at, but what was found can still be searched.
+        (report.now.faces_done, report.now.faces_total) = if on { (done, all) } else { (0, 0) };
+        (report.now.faces_on, report.now.faces_found) = (on, found);
+        report.now.faces_failed = lib.face_failures()?;
         Ok(())
     }
 
@@ -504,13 +526,17 @@ impl Faces {
                     }
                     continue;
                 }
-                Err(fault) => lib.fail_faces(m.key, &format!("{fault:?}"))?,
+                Err(fault) => {
+                    lib.fail_faces(m.key, &format!("{fault:?}"))?;
+                    report.now.faces_failed += 1;
+                }
             }
             report.now.faces_done += 1;
         }
         if self.proven {
             for key in self.suspects.drain(..) {
                 lib.fail_faces(key, "Crashed")?;
+                report.now.faces_failed += 1;
                 report.now.faces_done += 1;
             }
         }
@@ -605,15 +631,19 @@ fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Durat
             (std::mem::take(&mut c.add), c.faces.take())
         };
         match wish {
-            Some(true) => {
+            Some(Wish::On) => {
                 let _ = lib.set_faces_on(true);
                 faces.suspects.clear();
             }
-            Some(false) => {
+            Some(Wish::Off) => {
+                let _ = lib.set_faces_on(false);
+            }
+            Some(Wish::Delete) => {
                 // Cleared even if deleting fails, and tried again with the next order.
                 faces.store.clear();
-                if let Err(e) = lib.delete_all_faces() {
-                    report.now.faces_fault = Some(format!("The face data could not be deleted: {e}"));
+                match lib.delete_all_faces() {
+                    Ok(()) => (report.now.faces_deleted, report.now.faces_fault) = (report.now.faces_deleted + 1, None),
+                    Err(e) => report.now.faces_fault = Some(format!("The face data could not be deleted: {e}")),
                 }
             }
             None => {}

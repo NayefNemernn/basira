@@ -465,6 +465,13 @@ impl Library {
         )
     }
 
+    /// Photos whose faces could not be looked for.
+    pub fn face_failures(&self) -> Result<u64> {
+        self.connection()
+            .query_row("SELECT count(*) FROM face_checks WHERE fault IS NOT NULL AND fault != 'look again'", [], |r| r.get::<_, i64>(0))
+            .map(|n| n as u64)
+    }
+
     /// Makes a correction. Returns the new person's id for `NewPerson`.
     pub fn edit(&mut self, edit: &Edit) -> Result<Option<i64>> {
         let tx = self.transaction()?;

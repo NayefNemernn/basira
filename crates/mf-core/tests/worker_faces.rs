@@ -204,13 +204,14 @@ fn a_broken_helper_marks_no_photo() {
     wait_for(&w, "faces", faces_done(13));
 }
 #[test]
-fn turning_faces_off_deletes_and_stays_off() {
+fn deleting_face_data_is_quick_and_final() {
     let place = Place::new(true);
     for i in 0..30 { std::fs::copy(vendor().join("test-faces/a2.jpg"), place.root.join(format!("{i}.jpg"))).unwrap(); }
     let w = place.start();
     wait_for(&w, "some faces", |p| p.step == Step::Faces && p.faces_done > 0);
-    w.send(Order::Faces(false));
-    let p = wait_for(&w, "the deletion", |p| p.step == Step::Idle && p.faces_total == 0 && p.faces_found == 0);
+    w.send(Order::DeleteFaces);
+    let p = wait_for(&w, "the deletion", |p| p.step == Step::Idle && p.faces_deleted == 1);
+    assert_eq!((p.faces_on, p.faces_total, p.faces_found), (false, 0, 0));
     assert!(p.faces_done < 33, "it did not wait for the whole step");
     rescan(&w);
     let lib = place.lib();
@@ -234,4 +235,25 @@ fn stop_during_faces_is_quick() {
     wait_for(&w, "the rest", faces_done(33));
     assert!(w.progress().faces_looked <= 33 - done);
     assert_eq!(place.lib().unplaced_faces().unwrap(), 0);
+}
+#[test]
+fn turning_faces_off_keeps_what_is_known() {
+    let place = Place::new(true);
+    let w = place.start();
+    wait_for(&w, "faces", faces_done(3));
+    w.send(Order::Faces(false));
+    wait_for(&w, "the end", |p| p.step == Step::Idle && !p.faces_on && p.scans > 1);
+    std::fs::copy(vendor().join("test-faces/a1.jpg"), place.root.join("new.jpg")).unwrap();
+    let p = rescan(&w);
+    assert_eq!((p.faces_looked, p.faces_found, place.lib().people(true).unwrap().len()), (0, 3, 2));
+    w.send(Order::Faces(true));
+    wait_for(&w, "the new one", faces_done(4));
+}
+#[test]
+fn failed_photos_are_counted() {
+    let place = Place::new(true);
+    std::fs::copy(vendor().join("test-faces/a1.jpg"), place.root.join("bad.jpg")).unwrap();
+    let w = place.start_with(&["--crash-faces", "bad.jpg"]);
+    assert_eq!(wait_for(&w, "faces", faces_done(4)).faces_failed, 1);
+    assert_eq!(rescan(&w).faces_failed, 1);
 }

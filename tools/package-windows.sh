@@ -26,5 +26,18 @@ rm -rf "$app" "$app.zip"
 mkdir -p "$app"
 cp target/windows-app/x86_64-pc-windows-gnu/release/basira.exe "$app/Basira.exe"
 cp docs/how-to-use.md "$app/How to use.txt"
+# The face AI, with where it comes from and its licences.
+mkdir -p "$app/ai"
+cp vendor/runtime/windows/onnxruntime.dll vendor/models/yunet.onnx vendor/models/sface.onnx "$app/ai/"
+{
+  cat docs/ai-files.md
+  for f in yunet sface onnxruntime; do printf '\n\n======== %s ========\n\n' "$f"; cat "docs/licences/$f.txt"; done
+  printf '\n\n======== Parts used by onnxruntime ========\n\n'
+  unzip -p vendor/archives/onnxruntime-win-x64-1.31.0.zip '*/ThirdPartyNotices.txt'
+} > "$app/ai/Licences.txt"
+for f in onnxruntime.dll yunet.onnx sface.onnx; do
+  want=$(awk -v n="$f" '$2 == n || $2 == "windows/" n { print $1 }' tools/checksums.txt)
+  [ "$(shasum -a 256 "$app/ai/$f" | cut -d" " -f1)" = "$want" ] || { echo "Checksum differs for $f"; exit 1; }
+done
 (cd target/package && zip -qr Basira.zip Basira)
 ls -lh "$app.zip"

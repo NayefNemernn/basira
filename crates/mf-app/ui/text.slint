@@ -99,9 +99,25 @@ export global Words {
     out property <string> motion-on: "On";
     out property <string> motion-off: "Off";
 
+    // Faces in the settings, and the questions about them
+    out property <string> faces: "Faces";
+    out property <string> faces-line: "Everything about faces stays on this computer, locked with your password.";
+    out property <string> faces-find-on: "Find faces in my photos: on";
+    out property <string> faces-find-off: "Find faces in my photos: off";
+    out property <string> faces-delete: "Delete all face data";
+    out property <string> faces-question: "Basira can find faces so you can search for a person. Everything stays on this computer, locked with your password.";
+    out property <string> find-faces: "Find faces";
+    out property <string> not-now: "Not now";
+    out property <string> delete-question: "This deletes every face, name and correction in Basira. Your photos are not changed. This cannot be undone.";
+    out property <string> delete-yes: "Delete all face data";
+    out property <string> deleting: "Deleting…";
+    out property <string> deleted: "All face data is deleted.";
+    out property <string> faces-off: "Finding faces is turned off. You can turn it on in Settings.";
+    out property <string> faces-damaged: "The face files are missing or damaged. Unzip Basira again.";
+
     // About
     out property <string> version: "Version";
     out property <string> offline-line: "Works fully offline. Nothing leaves this computer.";
     out property <string> included: "Included libraries";
-    out property <string> libraries: "Slint (Royalty-free licence 2.0)\nSQLCipher and OpenSSL (BSD-style and Apache 2.0)\nSQLite (public domain)\nONNX Runtime (MIT)\nimage, jpeg-decoder, kamadak-exif (MIT or Apache 2.0)\nrusqlite, regex, serde, rfd (MIT or Apache 2.0)";
+    out property <string> libraries: "Slint (Royalty-free licence 2.0)\nSQLCipher and OpenSSL (BSD-style and Apache 2.0)\nSQLite (public domain)\nONNX Runtime (MIT)\nYuNet face finder (MIT) and SFace face matcher (Apache 2.0), from OpenCV\nimage, jpeg-decoder, kamadak-exif (MIT or Apache 2.0)\nrusqlite, regex, serde, rfd (MIT or Apache 2.0)";
 }

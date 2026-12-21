@@ -30,3 +30,51 @@ fn found_in_the_project_while_developing() {
     std::fs::create_dir_all(&other).unwrap();
     assert!(find(&other).is_none());
 }
+
+fn project() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..") }
+
+#[test]
+fn changed_file_is_refused() {
+    let (sys, file) = mf_app::ai_files::RUNTIME;
+    let d = tempfile::tempdir().unwrap();
+    let ai = d.path().join("ai");
+    std::fs::create_dir(&ai).unwrap();
+    for f in ["yunet.onnx", "sface.onnx"] { std::fs::copy(project().join("vendor/models").join(f), ai.join(f)).unwrap(); }
+    std::fs::copy(project().join("vendor/runtime").join(sys).join(file), ai.join(file)).unwrap();
+    let found = find(d.path()).unwrap();
+    mf_app::ai_files::check(&found).unwrap();
+    let path = ai.join("sface.onnx");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[1_000_000] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+    assert!(mf_app::ai_files::check(&found).unwrap_err().contains("sface.onnx"));
+}
+#[test]
+fn helper_flag_opens_no_window() {
+    let (sys, file) = mf_app::ai_files::RUNTIME;
+    let d = tempfile::tempdir().unwrap();
+    let runtime = project().join("vendor/runtime").join(sys).join(file);
+    // With all it needs, and with nothing: never an ordinary start.
+    for (args, ok) in [(vec![runtime.into_os_string(), project().join("vendor/models").into_os_string(), "low".into()], true), (vec![], false)] {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_basira"))
+            .arg("--helper").args(args).env("MF_CONFIG_DIR", d.path())
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let start = std::time::Instant::now();
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() { break s; }
+            if start.elapsed().as_secs() >= 5 { let _ = child.kill(); panic!("still running"); }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(status.success(), ok);
+    }
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0, "no library or settings are made");
+}
+#[test]
+fn every_ai_file_is_listed() {
+    let sums = std::fs::read_to_string(project().join("tools/checksums.txt")).unwrap();
+    let doc = std::fs::read_to_string(project().join("docs/ai-files.md")).unwrap();
+    for f in ["yunet.onnx", "sface.onnx", "windows/onnxruntime.dll", "mac/libonnxruntime.dylib", "linux-x64/libonnxruntime.so", "linux-arm/libonnxruntime.so"] {
+        let sum = sums.lines().find_map(|l| l.strip_suffix(f)?.strip_suffix("  ")).unwrap_or_else(|| panic!("{f} has no checksum"));
+        assert!(doc.contains(&format!("| `{f}` | `{sum}` |")), "{f}");
+    }
+}

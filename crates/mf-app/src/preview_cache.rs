@@ -294,6 +294,13 @@ impl PreviewCache {
         self.missing.clear();
     }
 
+    /// Lets go of every picture of a face or a person.
+    pub fn forget_faces(&mut self) {
+        let plain = |w: &Want| !matches!(w.cut, Cut::Face(_) | Cut::Person(_));
+        self.ready.retain(|w, _| plain(w));
+        self.missing.retain(plain);
+    }
+
     pub fn len(&self) -> usize {
         self.ready.len()
     }
