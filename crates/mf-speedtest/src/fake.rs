@@ -97,6 +97,13 @@ pub fn found_face(r: &mut Rng, n: usize) -> mf_core::helper::FoundFace {
     mf_core::helper::FoundFace { face, print }
 }
 
+/// A photo of made-up person `p`.
+pub fn face_of(p: usize, r: &mut Rng) -> mf_core::helper::FoundFace {
+    let face = mf_core::engine::Face { x: 0.4, y: 0.3, w: 0.1, h: 0.13, points: [[0.0; 2]; 5], score: 0.9 };
+    let print = mf_core::faces::pack(&person(p).map(|c| c + 0.6 * r.signed())).expect("not empty");
+    mf_core::helper::FoundFace { face, print }
+}
+
 /// `n` faces of `n / 50` made-up people.
 pub fn faces(n: usize) -> FaceIndex {
     let mut r = Rng::new(2);

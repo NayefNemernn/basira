@@ -213,10 +213,12 @@ impl People {
                 changed = true;
                 match answer {
                     FaceAnswer::People(list) => {
+                        crate::measure::answered("People page");
                         self.chosen.retain(|c| list.iter().any(|p| p.id == *c));
                         self.list = Some(list.clone());
                     }
                     FaceAnswer::Person(page) => {
+                        crate::measure::answered("One person");
                         if let Some(o) = self.open.as_mut().filter(|o| o.id == page.person.id) {
                             o.rows = match_rows(page.files.iter().map(|f| (f.file.clone(), f.place)).collect());
                             // Chosen files keep their marks when others arrive.

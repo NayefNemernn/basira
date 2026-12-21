@@ -244,7 +244,7 @@ impl std::fmt::Display for OpenError {
 impl std::error::Error for OpenError {}
 
 /// The layout of the library's tables. 2 added faces and people.
-const LAYOUT: i64 = 2;
+const LAYOUT: i64 = 3;
 
 impl From<rusqlite::Error> for OpenError {
     fn from(e: rusqlite::Error) -> Self {
@@ -347,13 +347,13 @@ impl Library {
         )?;
         let mut lib = Library { db };
         if layout < LAYOUT {
-            lib.upgrade()?;
+            lib.upgrade(layout)?;
         }
         Ok(lib)
     }
 
     /// Makes the tables that are missing, all or none.
-    fn upgrade(&mut self) -> Result<()> {
+    fn upgrade(&mut self, from: i64) -> Result<()> {
         let tx = self.transaction()?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS roots (
@@ -378,13 +378,17 @@ impl Library {
              CREATE INDEX IF NOT EXISTS rows_newest ON rows (month, last);
              CREATE TABLE IF NOT EXISTS previews (
                  key INTEGER PRIMARY KEY, small BLOB, cover BLOB);
+             -- Tells which photos have a preview without reading past the pictures themselves.
+             CREATE INDEX IF NOT EXISTS previews_made ON previews (key) WHERE small IS NOT NULL;
              CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5 (
                  name, folder, text, content = '', contentless_delete = 1, prefix = '1 2 3',
                  tokenize = 'unicode61 remove_diacritics 2');",
         )?;
         tx.execute_batch(crate::people::TABLES)?;
         // RAW photos could not be read before layout 2.
-        retry_kinds(&tx, &["cr2", "nef", "arw", "dng"])?;
+        if from < 2 {
+            retry_kinds(&tx, &["cr2", "nef", "arw", "dng"])?;
+        }
         tx.pragma_update(None, "user_version", LAYOUT)?;
         tx.commit()
     }
@@ -641,8 +645,12 @@ impl Library {
     /// preview, and those that could not be read.
     pub fn photo_counts(&self) -> Result<(u64, u64, u64)> {
         self.db.query_row(
-            "SELECT count(*), count(p.small), total(f.state = ?2) FROM files f
-             JOIN roots r ON r.id = f.root LEFT JOIN previews p ON p.key = f.key
+            "SELECT count(*),
+                    (SELECT count(*) FROM previews p INDEXED BY previews_made CROSS JOIN files f ON f.key = p.key
+                     JOIN roots r ON r.id = f.root
+                     WHERE p.small IS NOT NULL AND f.kind = ?1 AND f.state != ?3 AND r.online),
+                    total(f.state = ?2)
+             FROM files f JOIN roots r ON r.id = f.root
              WHERE f.kind = ?1 AND f.state != ?3 AND r.online",
             params![kind_code(Kind::Photo), state_code(State::Failed), state_code(State::CloudOnly)],
             |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, f64>(2)? as u64)),
@@ -747,8 +755,8 @@ impl Library {
         self.db
             .prepare_cached(&format!(
                 "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
-                 LEFT JOIN previews p ON p.key = f.key
-                 WHERE f.kind = ?1 AND f.state = ?2 AND r.online AND p.small IS NULL
+                 WHERE f.kind = ?1 AND f.state = ?2 AND r.online
+                 AND NOT EXISTS (SELECT 1 FROM previews p INDEXED BY previews_made WHERE p.key = f.key AND p.small IS NOT NULL)
                  ORDER BY f.order_id DESC LIMIT ?3"
             ))?
             .query_map(params![kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?

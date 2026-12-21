@@ -240,6 +240,53 @@ pub fn face_load(data: &Path, report: &mut Report) -> Outcome {
     Ok(())
 }
 
+/// Makes `library.db` in `dir`: every photo has two or three faces, and the first person is in
+/// 20,000 of them.
+pub fn people_library(dir: &Path) -> Outcome {
+    use mf_core::people::Edit;
+    const PEOPLE: usize = 2_000;
+    const BUSIEST: usize = 20_000;
+    let start = Instant::now();
+    let mut lib = Library::create(&dir.join("library.db"), crate::PASSWORD)?;
+    lib.add_root(Path::new("/fake"), None)?;
+    let files: Vec<_> = fake::files(FILES).collect();
+    let mut photos = Vec::new();
+    for batch in files.chunks(10_000) {
+        let keys = lib.upsert(batch)?;
+        photos.extend(batch.iter().zip(keys).filter(|(f, _)| f.kind == mf_core::library::Kind::Photo).map(|(_, k)| k));
+    }
+    let mut r = fake::Rng::new(11);
+    let mut of = vec![Vec::new(); PEOPLE];
+    let small = std::fs::read(dir.join("preview.jpg"))?;
+    for (i, key) in photos.iter().enumerate() {
+        let mut who = vec![1 + r.below(PEOPLE as u64 - 1) as usize; 2 + i % 2];
+        for w in &mut who[1..] {
+            *w = 1 + r.below(PEOPLE as u64 - 1) as usize;
+        }
+        if i % (photos.len() / BUSIEST) == 0 && of[0].len() < BUSIEST {
+            who[0] = 0;
+        }
+        let faces: Vec<_> = who.iter().map(|w| fake::face_of(*w, &mut r)).collect();
+        for (w, id) in who.iter().zip(lib.put_faces(*key, None, &faces)?) {
+            of[*w].push(id);
+        }
+    }
+    println!("  {} faces saved after {:.0} s", of.iter().map(Vec::len).sum::<usize>(), start.elapsed().as_secs_f64());
+    for (p, faces) in of.into_iter().enumerate() {
+        if let Some(id) = lib.edit(&Edit::NewPerson(faces))? {
+            lib.edit(&Edit::Name(id, format!("Person {p:04}")))?;
+        }
+    }
+    for batch in photos.chunks(10_000) {
+        lib.put_previews(&batch.iter().map(|k| (*k, small.clone())).collect::<Vec<_>>(), &[], &[])?;
+    }
+    lib.set_faces_on(true)?;
+    let store = mf_core::face_store::FaceStore::load(&lib)?;
+    store.organise_if_needed(&mut lib)?;
+    println!("  Ready after {:.0} s", start.elapsed().as_secs_f64());
+    Ok(())
+}
+
 fn tempdir_in(parent: &Path) -> std::io::Result<PathBuf> {
     let dir = parent.join(format!("scan-test-library-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;

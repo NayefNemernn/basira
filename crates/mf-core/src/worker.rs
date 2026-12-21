@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 const BATCH: usize = 16;
 /// Photos asked for at once in the faces step. Finding them walks past all that are done.
 const FACE_LIST: usize = 512;
+/// Files asked for at once in the dates and previews steps, for the same reason.
+const LIST: usize = 512;
 /// The longest one photo may take in a helper, with starting it.
 const PHOTO_LIMIT: Duration = Duration::from_secs(60);
 /// Idle helpers end after this long, which frees their memory.
@@ -394,21 +396,44 @@ struct Report<'a> {
     now: Progress,
     shown_at: Instant,
     step_started: Option<(Instant, u64)>,
+    /// When the photos were last counted, how long that took, and how often it was done.
+    counted_at: Instant,
+    count_took: Duration,
+    counted: u64,
 }
 
+/// Counting may take one part in this many of the scan's time.
+const COUNT_SHARE: u32 = 20;
+
 impl Report<'_> {
+    fn new(shared: &Shared) -> Report<'_> {
+        let now = Instant::now();
+        Report { shared, now: Progress::default(), shown_at: now, step_started: None, counted_at: now, count_took: Duration::ZERO, counted: 0 }
+    }
+
+    /// Counts the photos. This walks the whole library, which takes long when it is very large.
+    fn count_photos(&mut self, lib: &Library) {
+        let start = Instant::now();
+        if let Ok((all, previewed, failed)) = lib.photo_counts() {
+            (self.now.total_photos, self.now.previewed, self.now.failed) = (all, previewed, failed);
+        }
+        (self.counted_at, self.count_took) = (Instant::now(), start.elapsed());
+        self.counted += 1;
+    }
+
     fn show(&mut self, lib: &Library, force: bool) {
         if !force && self.shown_at.elapsed() < PUBLISH_EVERY {
             return;
         }
-        // Counting walks the whole library, and the faces step does not change these.
-        if self.now.step != Step::Faces || force {
-            if let Ok((all, previewed, failed)) = lib.photo_counts() {
-                self.now.total_photos = all;
-                self.now.previewed = previewed;
-                self.now.failed = failed;
-            }
+        // The faces step does not change these.
+        let due = self.now.step != Step::Faces && self.counted_at.elapsed() >= self.count_took * COUNT_SHARE;
+        if force || due {
+            self.count_photos(lib);
         }
+        self.publish(lib);
+    }
+
+    fn publish(&mut self, lib: &Library) {
         if let Ok(roots) = lib.roots() {
             self.now.roots = roots;
         }
@@ -423,6 +448,10 @@ impl Report<'_> {
     }
 
     fn step(&mut self, lib: &Library, step: Step) {
+        if step == Step::Idle && self.now.step == Step::Idle && self.counted > 0 {
+            // Still waiting: nothing was scanned since the last count.
+            return self.publish(lib);
+        }
         self.now.step = step;
         self.show(lib, true);
     }
@@ -580,7 +609,7 @@ impl Faces {
 
 fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Duration, store: Arc<FaceStore>, helper: Option<HelperCommand>) {
     lower_this_thread();
-    let mut report = Report { shared, now: Progress::default(), shown_at: Instant::now(), step_started: None };
+    let mut report = Report::new(shared);
     let mut lib = match Library::open(lib_path, password) {
         Ok(lib) => lib,
         Err(e) => {
@@ -707,18 +736,25 @@ fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report, fa
         if hold(shared, report, lib) {
             return Ok(());
         }
-        let files = lib.needs_date(DATE_BATCH)?;
+        // Asked for in long lists, because finding them walks past every file that is done.
+        let files = lib.needs_date(LIST)?;
         if files.is_empty() {
             break;
         }
-        report.now.dated += date_batch(lib, &files, &shared.stop_listing)?;
-        report.saved(lib);
+        for part in files.chunks(DATE_BATCH) {
+            if hold(shared, report, lib) {
+                return Ok(());
+            }
+            report.now.dated += date_batch(lib, part, &shared.stop_listing)?;
+            report.saved(lib);
+        }
     }
 
     // 3. Previews: a folder asked for first, then one photo and the cover of every row, then
     //    every other photo, newest first.
-    report.step_started = Some((Instant::now(), lib.photo_counts().map_or(0, |c| c.1)));
+    report.step_started = None;
     report.step(lib, Step::Previews);
+    report.step_started = Some((Instant::now(), report.now.previewed));
     if row_pass(shared, lib, pool, report, faces, true)? {
         return Ok(());
     }
@@ -726,13 +762,19 @@ fn scan(shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report, fa
         if folders_first(shared, lib, pool, report, faces)? {
             return Ok(());
         }
-        let files = lib.needs_preview(BATCH)?;
+        let files = lib.needs_preview(LIST)?;
         if files.is_empty() {
             break;
         }
-        let jobs = files.iter().filter_map(|f| job(lib, f, Wanted { small: true, cover: false })).collect();
-        save(lib, pool.run(jobs))?;
-        report.saved(lib);
+        for (i, part) in files.chunks(BATCH).enumerate() {
+            // A folder asked for, or a new order, goes first, as before.
+            if i > 0 && folders_first(shared, lib, pool, report, faces)? {
+                return Ok(());
+            }
+            let jobs = part.iter().filter_map(|f| job(lib, f, Wanted { small: true, cover: false })).collect();
+            save(lib, pool.run(jobs))?;
+            report.saved(lib);
+        }
     }
     // The photo a row shows first can change as previews are made, so make missing covers last.
     if row_pass(shared, lib, pool, report, faces, false)? {
@@ -957,6 +999,48 @@ mod tests {
     fn plug_back(lib: &mut Library, root: &PathBuf, away: &PathBuf) {
         std::fs::rename(away, root).unwrap();
         lib.set_root_online(1, true, root).unwrap();
+    }
+
+    fn shared() -> Shared {
+        Shared {
+            control: Mutex::new(Control::default()),
+            wake: Condvar::new(),
+            progress: Mutex::new(Progress::default()),
+            stop_listing: AtomicBool::new(false),
+            interrupt: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn waiting_does_not_count_the_library_again() {
+        let (_d, lib, ..) = pulled();
+        let shared = shared();
+        let mut report = Report::new(&shared);
+        report.step(&lib, Step::Previews);
+        report.step(&lib, Step::Idle);
+        let before = report.counted;
+        for _ in 0..5 {
+            report.step(&lib, Step::Idle);
+        }
+        assert_eq!(report.counted, before);
+    }
+
+    #[test]
+    fn a_slow_count_is_made_less_often() {
+        let (_d, lib, ..) = pulled();
+        let shared = shared();
+        let mut report = Report::new(&shared);
+        report.step(&lib, Step::Previews);
+        // As in a library with very many photos, where one count takes seconds.
+        report.count_took = Duration::from_secs(2);
+        report.shown_at = Instant::now() - Duration::from_secs(10);
+        let before = report.counted;
+        report.saved(&lib);
+        assert_eq!(report.counted, before);
+        report.counted_at = Instant::now() - Duration::from_secs(41);
+        report.shown_at = Instant::now() - Duration::from_secs(10);
+        report.saved(&lib);
+        assert_eq!(report.counted, before + 1);
     }
 
     #[test]

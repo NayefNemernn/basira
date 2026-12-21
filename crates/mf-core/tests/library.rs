@@ -198,3 +198,20 @@ fn name_dated_photos_still_get_their_inside_date() {
     let (lib, _d) = build(vec![e]);
     assert_eq!(lib.needs_date(10).unwrap().len(), 1, "inside comes before the name");
 }
+#[test]
+fn counting_photos_does_not_read_the_previews() {
+    let d = tempfile::tempdir().unwrap();
+    let mut lib = Library::create(&d.path().join("lib.db"), "test pass").unwrap();
+    lib.add_root(d.path(), None).unwrap();
+    let entries: Vec<Entry> = (0..3_000).map(|i| Entry {
+        root: 1, rel: format!("p{i}.jpg"), kind: Kind::Photo, size: 1, modified: 1, taken_at: i, date_source: DateSource::Inside, cloud_only: false, text: String::new(),
+    }).collect();
+    let keys = lib.upsert(&entries).unwrap();
+    let time = |lib: &Library| (0..5).map(|_| { let t = std::time::Instant::now(); lib.photo_counts().unwrap(); t.elapsed() }).min().unwrap();
+    lib.put_previews(&keys[..2_999].iter().map(|k| (*k, vec![1])).collect::<Vec<_>>(), &[(keys[2_999], vec![1])], &[]).unwrap();
+    assert_eq!(lib.photo_counts().unwrap(), (3_000, 2_999, 0), "a cover alone is not a preview");
+    let small = time(&lib);
+    lib.put_previews(&keys[..2_999].iter().map(|k| (*k, vec![7; 8_000])).collect::<Vec<_>>(), &[], &[]).unwrap();
+    let large = time(&lib);
+    assert!(large < small * 10, "{small:?} with tiny previews, {large:?} with real ones");
+}

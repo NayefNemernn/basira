@@ -511,7 +511,7 @@ impl View {
         if let Some((req, result)) = self.searcher.answer() {
             if req.text == self.search_text && !self.search_text.trim().is_empty() {
                 self.found = Some((req, result));
-                crate::measure::results_shown();
+                crate::measure::answered("Name search");
                 self.search_scroll = 0.0;
                 self.version += 1;
                 if matches!(ui.get_page().as_str(), "library" | "search" | "faces" | "people" | "person") {

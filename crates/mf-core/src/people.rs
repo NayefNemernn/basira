@@ -218,6 +218,10 @@ fn apply(tx: &Transaction, edit: &Edit) -> Result<Option<i64>> {
     Ok(made)
 }
 
+fn person_row(r: &rusqlite::Row) -> Result<Person> {
+    Ok(Person { id: r.get(0)?, name: r.get(1)?, photos: r.get::<_, i64>(2)? as u64, cover_face: r.get(3)?, has_picture: r.get(4)? })
+}
+
 impl Library {
     /// Whether the user wants faces to be found.
     pub fn faces_on(&self) -> Result<bool> {
@@ -554,16 +558,18 @@ impl Library {
                  WHERE ?1 OR p.name != '' OR photos >= ?2
                  ORDER BY p.name = '', p.name COLLATE NOCASE, photos DESC, p.id",
             )?
-            .query_map(params![everyone, SHOWN_FROM], |r| {
-                Ok(Person {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    photos: r.get::<_, i64>(2)? as u64,
-                    cover_face: r.get(3)?,
-                    has_picture: r.get(4)?,
-                })
-            })?
+            .query_map(params![everyone, SHOWN_FROM], person_row)?
             .collect()
+    }
+
+    pub fn person(&self, id: i64) -> Result<Option<Person>> {
+        self.connection()
+            .prepare_cached(
+                "SELECT id, name, (SELECT count(DISTINCT file) FROM faces WHERE person = ?1), cover_face, picture IS NOT NULL
+                 FROM people WHERE id = ?1",
+            )?
+            .query_row([id], person_row)
+            .optional()
     }
 
     /// Every file a person is in, newest first, each once.

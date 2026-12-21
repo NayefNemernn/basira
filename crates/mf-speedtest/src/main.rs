@@ -84,6 +84,13 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             println!("\n{}", report.markdown());
             return Ok(report.passed());
         }
+        // A library for measuring the app: 500,000 files, 1 million faces, 2,000 named people.
+        "people-library" => {
+            let dir = std::env::args().nth(2).map(PathBuf::from).unwrap_or_else(|| home.join("people-library"));
+            std::fs::create_dir_all(&dir)?;
+            checks::people_library(&dir)?;
+            return Ok(true);
+        }
         "ai" => checks::ai(&home, &data, &mut report)?,
         "screen" => screen::run(&home, &data, start, &mut report)?,
         "all" => {

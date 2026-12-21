@@ -201,7 +201,7 @@ impl Faces {
                         s.refreshed = Instant::now();
                         s.found_at = found;
                         sort = true;
-                        crate::measure::results_shown();
+                        crate::measure::answered("Photo search");
                     }
                     FaceAnswer::GettingReady => {
                         s.say = Say::GettingReady;

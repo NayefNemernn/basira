@@ -506,7 +506,7 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
             "scroll" => ui.invoke_scrolled(number),
             "panel" => ui.set_panel(arg.into()),
             "type" => {
-                measure::key_pressed();
+                measure::asked("Name search");
                 ui.set_search_text(arg.into());
                 ui.invoke_search_changed(arg.into());
             }
@@ -517,7 +517,7 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                 }
             }),
             "photo" => {
-                measure::key_pressed();
+                measure::asked("Photo search");
                 search_photo(ui.clone_strong(), PathBuf::from(arg));
             }
             "wait-faces" => {
@@ -532,10 +532,16 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                     next = at;
                 }
             }
-            "people" => ui.invoke_open_people(),
+            "people" => {
+                measure::asked("People page");
+                ui.invoke_open_people();
+            }
             "everyone" => ui.invoke_people_toggle_everyone(),
             "several" => ui.invoke_people_toggle_selecting(),
-            "poster" => ui.invoke_open_poster(number as i32),
+            "poster" => {
+                measure::asked("One person");
+                ui.invoke_open_poster(number as i32);
+            }
             "join" => ui.invoke_people_join(),
             "name" => ui.invoke_person_named(arg.into()),
             "yes" => ui.invoke_person_answer(number as i32, true),

@@ -361,7 +361,7 @@ fn search(lib: &Library, store: &FaceStore, levels: &Levels, face: &FoundFace) -
 }
 
 fn person(lib: &Library, store: &FaceStore, levels: &Levels, id: i64, say: &mut dyn FnMut(FaceAnswer)) -> rusqlite::Result<()> {
-    let Some(person) = lib.people(true)?.into_iter().find(|p| p.id == id) else {
+    let Some(person) = lib.person(id)? else {
         say(FaceAnswer::NoSuchPerson);
         return Ok(());
     };

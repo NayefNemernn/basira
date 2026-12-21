@@ -13,8 +13,8 @@ struct Log {
     pauses: Vec<(f64, f64)>,
     unlock: Option<f64>,
     opened: Option<f64>,
-    typed: Option<f64>,
-    searches: Vec<f64>,
+    asked: Option<(String, f64)>,
+    answers: Vec<(String, f64)>,
     spans: Vec<(String, f64, f64)>,
     span_start: Option<(String, f64)>,
     peak: Arc<AtomicU64>,
@@ -53,10 +53,12 @@ pub fn start() {
         let Ok(me) = sysinfo::get_current_pid() else { return };
         let Ok(mut system) = sysinfo::System::new() else { return };
         loop {
-            system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[me]), false);
-            if let Some(p) = system.process(me) {
-                peak.fetch_max(p.memory(), Ordering::Relaxed);
-            }
+            // Files that several processes share are counted in each, so this is a little too high.
+            let mut all = vec![me];
+            all.extend(mf_core::helper::helper_ids().into_iter().map(sysinfo::Pid::from_u32));
+            system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&all), true);
+            let memory = all.iter().filter_map(|id| system.process(*id)).map(|p| p.memory()).sum();
+            peak.fetch_max(memory, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(100));
         }
     });
@@ -77,13 +79,14 @@ pub fn unlock_pressed() {
 pub fn library_shown() {
     with(|l, t| l.opened = l.opened.or(Some(t)));
 }
-pub fn key_pressed() {
-    with(|l, t| l.typed = Some(t));
+/// The user asked for something: the next `answered` with the same name ends the clock.
+pub fn asked(what: &str) {
+    with(|l, t| l.asked = Some((what.into(), t)));
 }
-pub fn results_shown() {
+pub fn answered(what: &str) {
     with(|l, t| {
-        if let Some(k) = l.typed.take() {
-            l.searches.push((t - k) * 1000.0);
+        if let Some((name, from)) = l.asked.take_if(|(name, _)| name == what) {
+            l.answers.push((name, (t - from) * 1000.0));
         }
     });
 }
@@ -116,10 +119,12 @@ pub fn report() -> String {
                 rows.push(format!("| Longest pause, {name} | {:.0} ms | 50 ms |", longest(*from, *to)));
                 rows.push(format!("| Pauses over 50 ms, {name} | {} in {:.0} s | |", over(*from, *to), to - from));
             }
-            for (i, s) in l.searches.iter().enumerate() {
-                rows.push(format!("| Name search {}: key press to results (150 ms of it is waiting for more typing) | {s:.0} ms | 350 ms |", i + 1));
+            for (name, took) in &l.answers {
+                // 150 ms of a name search is waiting for more typing.
+                let limit = match name.as_str() { "Name search" => 350, "Photo search" => 2000, _ => 200 };
+                rows.push(format!("| {name}, from the click to the answer | {took:.0} ms | {limit} ms |"));
             }
-            rows.push(format!("| Most memory used | {:.0} MB | 300 MB |", l.peak.load(Ordering::Relaxed) as f64 / 1e6));
+            rows.push(format!("| Most memory used, helpers included | {:.0} MB | 300 MB |", l.peak.load(Ordering::Relaxed) as f64 / 1e6));
             rows
         }) else {
             return;
