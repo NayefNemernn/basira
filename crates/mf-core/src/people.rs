@@ -354,6 +354,13 @@ impl Library {
             .collect()
     }
 
+    pub fn faces_of_person(&self, person: i64) -> Result<Vec<StoredFace>> {
+        self.connection()
+            .prepare_cached(&format!("SELECT {FACE_COLUMNS} FROM faces WHERE person = ? ORDER BY file, id"))?
+            .query_map([person], face_row)?
+            .collect()
+    }
+
     pub fn face(&self, id: i64) -> Result<Option<StoredFace>> {
         self.connection()
             .prepare_cached(&format!("SELECT {FACE_COLUMNS} FROM faces WHERE id = ?"))?

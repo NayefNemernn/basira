@@ -34,6 +34,12 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 fn main() {
+    // Started as the helper: no window, no settings, only pictures.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = mf_core::helper::run_if_asked(&args, &|_| {}) {
+        std::process::exit(code);
+    }
+
     // Software drawing works on every PC, old ones included. MF_RENDERER can choose another.
     let renderer = std::env::var("MF_RENDERER").unwrap_or_else(|_| "software".into());
     let _ = slint::BackendSelector::new().backend_name("winit".into()).renderer_name(renderer).select();

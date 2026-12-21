@@ -23,9 +23,10 @@ fn library(n: usize) -> (tempfile::TempDir, PathBuf, Vec<i64>) {
     for k in &keys { lib.put_preview(*k, &small).unwrap(); }
     (d, path, keys)
 }
-fn wait(cache: &mut PreviewCache, key: i64, w: u32, h: u32) -> Option<slint::Image> {
+fn wait(cache: &mut PreviewCache, key: i64, w: u32, h: u32) -> Option<slint::Image> { wait_up_to(10, cache, key, w, h) }
+fn wait_up_to(secs: u64, cache: &mut PreviewCache, key: i64, w: u32, h: u32) -> Option<slint::Image> {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    while start.elapsed() < Duration::from_secs(secs) {
         cache.collect();
         if let Some(img) = cache.get(key, w, h) { return Some(img); }
         std::thread::sleep(Duration::from_millis(5));
@@ -54,10 +55,11 @@ fn cache_keeps_at_most_100() {
 fn missing_preview_is_none_not_panic() {
     let (_d, path, keys) = library(1);
     let mut cache = PreviewCache::new(path.clone(), PASSWORD.into(), 1);
-    assert!(wait(&mut cache, keys[0] + 99, 50, 50).is_none());
+    // Waits a while for something that must never come; a real preview takes a few milliseconds.
+    assert!(wait_up_to(2, &mut cache, keys[0] + 99, 50, 50).is_none());
     // A wrong password gives nothing, never a panic.
     let mut wrong = PreviewCache::new(path, "wrong".into(), 1);
-    assert!(wait(&mut wrong, keys[0], 50, 50).is_none());
+    assert!(wait_up_to(2, &mut wrong, keys[0], 50, 50).is_none());
 }
 #[test]
 fn whole_picture_keeps_its_shape() {
