@@ -9,6 +9,7 @@ pub mod grid;
 pub mod library;
 pub mod picture;
 pub mod previews;
+mod raw;
 pub mod rows;
 pub mod scan;
 pub mod worker;

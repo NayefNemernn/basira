@@ -1,10 +1,9 @@
 //! Small previews for the rows and grids, and larger covers for the photo screen.
 
-use crate::picture::open_for_preview;
+use crate::picture::{open_for_preview, turn_upright};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{ImageError, RgbImage};
-use std::io::{BufReader, Read};
 use std::path::Path;
 
 /// Long side of a small preview, in pixels.
@@ -42,7 +41,8 @@ fn make(path: &Path, long: u32, quality: u8) -> Result<Vec<u8>, PreviewError> {
         Err(ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::NotFound => return Err(PreviewError::Gone),
         Err(e) => return Err(PreviewError::Damaged(e.to_string())),
     };
-    let img = turn_upright(shrink(img, long), orientation(path));
+    let (img, orientation) = img;
+    let img = turn_upright(shrink(img, long), orientation);
     let mut out = Vec::new();
     JpegEncoder::new_with_quality(&mut out, quality)
         .encode_image(&img)
@@ -59,29 +59,4 @@ fn shrink(img: RgbImage, long: u32) -> RgbImage {
     }
     let scale = |s: u32| ((s as u64 * long as u64 + big as u64 / 2) / big as u64).max(1) as u32;
     image::imageops::resize(&img, scale(w), scale(h), FilterType::Triangle)
-}
-
-/// The EXIF orientation, 1 to 8, or 1 if there is none.
-fn orientation(path: &Path) -> u32 {
-    let Ok(file) = std::fs::File::open(path) else { return 1 };
-    let mut reader = BufReader::new(file.take(256 * 1024));
-    exif::Reader::new()
-        .read_from_container(&mut reader)
-        .ok()
-        .and_then(|e| e.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0)))
-        .unwrap_or(1)
-}
-
-fn turn_upright(img: RgbImage, orientation: u32) -> RgbImage {
-    use image::imageops::{flip_horizontal, flip_vertical, rotate180, rotate270, rotate90};
-    match orientation {
-        2 => flip_horizontal(&img),
-        3 => rotate180(&img),
-        4 => flip_vertical(&img),
-        5 => flip_horizontal(&rotate90(&img)),
-        6 => rotate90(&img),
-        7 => flip_horizontal(&rotate270(&img)),
-        8 => rotate270(&img),
-        _ => img,
-    }
 }

@@ -148,3 +148,55 @@ fn changed_file_needs_a_new_preview() {
     assert_eq!((lib.preview(key).unwrap(), lib.cover(key).unwrap()), (None, None));
     assert_eq!(lib.needs_preview(9).unwrap().len(), 1);
 }
+
+mod raw_file;
+
+#[test]
+fn raw_preview_is_turned() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("IMG_7.CR2");
+    std::fs::write(&p, raw_file::raw(false, 8, &[raw_file::Part::Strip(6, raw_file::jpeg_bytes(&picture(1200, 800)))])).unwrap();
+    assert_eq!(size_of(&make_small(&p).unwrap()), (256, 384));
+    std::fs::write(&p, raw_file::raw(false, 1, &[raw_file::Part::Strip(6, raw_file::lossless())])).unwrap();
+    assert!(matches!(make_small(&p), Err(PreviewError::Unsupported)));
+}
+#[test]
+fn failed_raw_files_are_tried_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut lib = Library::create(&d.path().join("lib.db"), "pass word").unwrap();
+    let root = lib.add_root(d.path(), None).unwrap();
+    let files: Vec<Entry> = ["a.CR2", "b.nef", "c.jpg", "d.cr2"].iter().map(|n| Entry {
+        root, rel: n.to_string(), kind: Kind::Photo, size: 1, modified: 0, taken_at: 0,
+        date_source: DateSource::File, cloud_only: false, text: String::new(),
+    }).collect();
+    let keys = lib.upsert(&files).unwrap();
+    for k in &keys[..3] { lib.set_state(*k, State::Failed).unwrap(); }
+    assert_eq!(lib.retry_kinds(&["cr2", "nef", "arw", "dng"]).unwrap(), 2);
+    let states: Vec<State> = keys.iter().map(|k| lib.get(*k).unwrap().unwrap().state).collect();
+    assert_eq!(states, [State::Ok, State::Ok, State::Failed, State::Ok]);
+}
+/// Checks real camera files in the folder MF_RAW_FOLDER. Prints only counts, never names.
+#[test]
+#[ignore = "needs a folder of camera files"]
+fn real_raw_files_open() {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() { walk(&p, out) } else if p.extension().is_some_and(|x| ["cr2", "nef", "arw", "dng"].iter().any(|r| x.eq_ignore_ascii_case(r))) { out.push(p) }
+        }
+    }
+    let mut files = Vec::new();
+    walk(Path::new(&std::env::var("MF_RAW_FOLDER").unwrap()), &mut files);
+    files.sort();
+    let sample: Vec<_> = files.iter().step_by((files.len() / 60).max(1)).collect();
+    let start = std::time::Instant::now();
+    let (mut ok, mut dated, mut tall, mut smallest) = (0, 0, 0, u32::MAX);
+    for p in &sample {
+        dated += usize::from(mf_core::dates::date_inside(p).is_some());
+        if let Ok(jpeg) = make_cover(p) {
+            let (w, h) = size_of(&jpeg);
+            (ok, tall, smallest) = (ok + 1, tall + usize::from(h > w), smallest.min(w.max(h)));
+        }
+    }
+    println!("raw files {}, tried {}, opened {ok}, dated {dated}, upright {tall}, smallest long side {smallest}, {:?} each", files.len(), sample.len(), start.elapsed() / sample.len().max(1) as u32);
+}

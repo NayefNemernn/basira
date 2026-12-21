@@ -592,6 +592,18 @@ impl Library {
         )
     }
 
+    /// Lets photos with these name endings that could not be read be tried again. Returns how many.
+    pub fn retry_kinds(&mut self, endings: &[&str]) -> Result<usize> {
+        let mut n = 0;
+        for e in endings {
+            n += self.db.execute(
+                "UPDATE files SET state = ?1 WHERE state = ?2 AND kind = ?3 AND lower(name) LIKE '%.' || ?4",
+                params![state_code(State::Ok), state_code(State::Failed), kind_code(Kind::Photo), e],
+            )?;
+        }
+        Ok(n)
+    }
+
     pub fn set_state(&mut self, key: i64, state: State) -> Result<()> {
         self.db.execute("UPDATE files SET state = ? WHERE key = ?", params![state_code(state), key])?;
         Ok(())
