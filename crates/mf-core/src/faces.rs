@@ -12,6 +12,10 @@ pub const SAME_PERSON: f32 = 0.363;
 /// Share of the groups a search reads: 1 in 16.
 const PROBE_SHARE: usize = 16;
 
+/// Groups are read until at least this many faces were compared, so a library of ordinary size
+/// is searched completely. It is what 1 in 16 comes to with 1 million faces.
+const READ_AT_LEAST: usize = 62_500;
+
 /// The most threads a search uses, whatever it is asked for.
 const MAX_THREADS: usize = 16;
 
@@ -54,10 +58,10 @@ fn order(a: &(i32, u32), b: &(i32, u32)) -> std::cmp::Ordering {
     b.0.cmp(&a.0).then(a.1.cmp(&b.1))
 }
 
-fn best_in(faces: &[i8], ids: &[u32], q: &[i8; DIM], k: usize, best: &mut Vec<(i32, u32)>) {
+fn best_in(faces: &[i8], ids: &[u32], q: &[i8; DIM], k: usize, least: i32, best: &mut Vec<(i32, u32)>) {
     for (face, id) in faces.chunks_exact(DIM).zip(ids) {
         let hit = (dot(face, q), *id);
-        if best.len() == k && order(&hit, &best[k - 1]).is_ge() {
+        if hit.0 < least || best.len() == k && order(&hit, &best[k - 1]).is_ge() {
             continue;
         }
         let at = best.partition_point(|b| order(b, &hit).is_lt());
@@ -95,6 +99,27 @@ fn bad(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("The face index file is damaged: {why}"))
 }
 
+/// See `FaceIndex::filling`.
+pub(crate) struct Filling {
+    index: FaceIndex,
+    /// The next free place of each group, then of the unsorted faces.
+    next: Vec<usize>,
+}
+
+impl Filling {
+    pub(crate) fn place(&mut self, id: u32, cell: Option<usize>, print: &[i8; DIM]) {
+        let group = cell.unwrap_or(self.next.len() - 1);
+        let at = self.next[group];
+        self.next[group] += 1;
+        self.index.data[at * DIM..(at + 1) * DIM].copy_from_slice(print);
+        self.index.ids[at] = id;
+    }
+
+    pub(crate) fn finish(self) -> FaceIndex {
+        self.index
+    }
+}
+
 impl FaceIndex {
     pub fn with_capacity(n: usize) -> FaceIndex {
         FaceIndex { data: Vec::with_capacity(n * DIM), ids: Vec::with_capacity(n), ..Default::default() }
@@ -109,6 +134,57 @@ impl FaceIndex {
         Some(id)
     }
 
+    /// Adds a face under an id of the caller's. Searches always read it until `organise` runs.
+    pub fn insert(&mut self, id: u32, print: &[i8; DIM]) {
+        self.data.extend_from_slice(print);
+        self.ids.push(id);
+    }
+
+    pub fn remove(&mut self, ids: &std::collections::HashSet<u32>) {
+        let (mut to, mut start) = (0, 0);
+        for from in 0..self.ids.len() {
+            // Groups that start here now start at the place reached.
+            while start < self.starts.len() && self.starts[start] == from {
+                self.starts[start] = to;
+                start += 1;
+            }
+            if ids.contains(&self.ids[from]) {
+                continue;
+            }
+            self.ids[to] = self.ids[from];
+            self.data.copy_within(from * DIM..(from + 1) * DIM, to * DIM);
+            to += 1;
+        }
+        self.starts[start..].fill(to);
+        self.ids.truncate(to);
+        self.data.truncate(to * DIM);
+    }
+
+    /// An index to be filled with `total` faces, of which `counts` belong to each group.
+    pub(crate) fn filling(centres: Vec<i8>, counts: &[usize], total: usize) -> Filling {
+        let mut starts = vec![0];
+        for n in counts {
+            starts.push(starts[starts.len() - 1] + n);
+        }
+        let next = starts.clone();
+        let (starts, centres) = if counts.is_empty() { (Vec::new(), Vec::new()) } else { (starts, centres) };
+        Filling { index: FaceIndex { data: vec![0; total * DIM], ids: vec![0; total], centres, starts }, next }
+    }
+
+    /// Faces added since the groups were made.
+    pub fn unsorted(&self) -> usize {
+        self.len() - self.organised()
+    }
+
+    /// Every sorted face's id and group.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
+        self.starts.windows(2).enumerate().flat_map(|(g, w)| self.ids[w[0]..w[1]].iter().map(move |id| (*id, g)))
+    }
+
+    pub(crate) fn centres(&self) -> impl Iterator<Item = &[i8]> {
+        self.centres.chunks_exact(DIM)
+    }
+
     fn organised(&self) -> usize {
         self.starts.last().copied().unwrap_or(0)
     }
@@ -116,10 +192,15 @@ impl FaceIndex {
     /// Sorts all faces into about `groups` groups of similar faces. Takes a while: meant for
     /// a background thread after a scan.
     pub fn organise(&mut self, groups: usize, threads: usize) {
+        *self = self.sorted(groups, threads);
+    }
+
+    /// The same faces sorted into groups, leaving this index usable meanwhile.
+    pub fn sorted(&self, groups: usize, threads: usize) -> FaceIndex {
         let n = self.len();
         let groups = groups.clamp(1, n.max(1));
         if n == 0 {
-            return;
+            return FaceIndex::default();
         }
         // Centres are learned from a sample, then every face goes to its nearest centre.
         let step = (n / (groups * 32)).max(1);
@@ -161,22 +242,37 @@ impl FaceIndex {
             data[at * DIM..(at + 1) * DIM].copy_from_slice(face(i));
             ids[at] = self.ids[i];
         }
-        *self = FaceIndex { data, ids, centres, starts };
+        FaceIndex { data, ids, centres, starts }
     }
 
     /// The `k` best faces scoring at least `min_score`, best first.
     pub fn search(&self, v: &[f32; DIM], k: usize, threads: usize, min_score: f32) -> Vec<FaceHit> {
+        pack(v).map_or_else(Vec::new, |q| self.search_packed(&q, k, threads, min_score))
+    }
+
+    /// As `search`, for a packed fingerprint.
+    pub fn search_packed(&self, q: &[i8; DIM], k: usize, threads: usize, min_score: f32) -> Vec<FaceHit> {
         let k = k.min(self.len());
-        let Some(q) = pack(v).filter(|_| k > 0) else { return Vec::new() };
+        if k == 0 {
+            return Vec::new();
+        }
+        let least = (min_score * 127.0 * 127.0).ceil() as i32;
         // The rows to read: the closest groups, then everything added since organising.
         let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
         let groups = self.starts.len().saturating_sub(1);
         if groups > 0 {
             let mut by_closeness: Vec<(i32, usize)> =
-                self.centres.chunks_exact(DIM).enumerate().map(|(g, c)| (dot(c, &q), g)).collect();
+                self.centres.chunks_exact(DIM).enumerate().map(|(g, c)| (dot(c, q), g)).collect();
             by_closeness.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            let probe = groups.div_ceil(PROBE_SHARE).max(4).min(groups);
-            rows.extend(by_closeness[..probe].iter().map(|(_, g)| self.starts[*g]..self.starts[g + 1]));
+            let probe = groups.div_ceil(PROBE_SHARE);
+            let mut read = 0;
+            for (i, (_, g)) in by_closeness.iter().enumerate() {
+                if i >= probe && read >= READ_AT_LEAST {
+                    break;
+                }
+                read += self.starts[g + 1] - self.starts[*g];
+                rows.push(self.starts[*g]..self.starts[g + 1]);
+            }
         }
         rows.push(self.organised()..self.len());
         // Split the rows into equal parts for the threads.
@@ -191,7 +287,7 @@ impl FaceIndex {
                     j += 1;
                 }
                 let (a, b) = (flat[i], flat[j - 1] + 1);
-                best_in(&self.data[a * DIM..b * DIM], &self.ids[a..b], &q, k, &mut best);
+                best_in(&self.data[a * DIM..b * DIM], &self.ids[a..b], q, k, least, &mut best);
                 i = j;
             }
             best

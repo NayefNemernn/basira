@@ -15,6 +15,7 @@ pub(crate) const TABLES: &str = "
         person INTEGER, sure INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS faces_file ON faces (file);
     CREATE INDEX IF NOT EXISTS faces_person ON faces (person, file);
+    CREATE INDEX IF NOT EXISTS faces_cell ON faces (cell);
     CREATE TABLE IF NOT EXISTS face_checks (
         file INTEGER PRIMARY KEY, content INTEGER, faces INTEGER NOT NULL, fault TEXT);
     CREATE TABLE IF NOT EXISTS people (

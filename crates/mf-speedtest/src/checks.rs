@@ -197,6 +197,49 @@ pub fn scan_test(folder: &Path, report: &mut Report) -> Outcome {
     Ok(())
 }
 
+/// Puts 1 million made-up faces into an encrypted library (once), then times what the app does
+/// with them: loading, sorting, searching.
+pub fn face_load(data: &Path, report: &mut Report) -> Outcome {
+    use mf_core::face_store::FaceStore;
+    let db = data.join("faces-library.db");
+    if !db.exists() {
+        let part = data.join("faces-library-part.db");
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(data.join(format!("faces-library-part.db{end}")));
+        }
+        let start = Instant::now();
+        let mut lib = Library::create(&part, crate::PASSWORD)?;
+        lib.add_root(Path::new("/fake"), None)?;
+        let files: Vec<_> = fake::files(FACES / 1_000).collect();
+        let keys = lib.upsert(&files)?;
+        let mut r = fake::Rng::new(9);
+        for key in keys {
+            let faces: Vec<_> = (0..1_000).map(|_| fake::found_face(&mut r, FACES)).collect();
+            lib.put_faces(key, None, &faces)?;
+        }
+        drop(lib);
+        std::fs::rename(&part, &db)?;
+        println!("  {FACES} faces saved in {:.1} s", start.elapsed().as_secs_f64());
+    }
+    let mut lib = Library::open(&db, crate::PASSWORD)?;
+    let start = Instant::now();
+    let store = FaceStore::load(&lib)?;
+    report.add(measure("Loading 1 million faces from the encrypted library", ms(start.elapsed()), "ms", Some(5000.0)));
+    report.add(measure("Memory for them", store.bytes() as f64 / 1e6, "MB", Some(160.0)));
+    let start = Instant::now();
+    if store.organise_if_needed(&mut lib)? {
+        report.add(measure("Sorting them and saving it, 1 thread", start.elapsed().as_secs_f64(), "s", None));
+    }
+    let mut r = fake::Rng::new(5);
+    let took = slowest(200, |_| {
+        let face = mf_core::faces::pack(&fake::face_of_someone(FACES, &mut r)).ok_or("empty face")?;
+        store.near(&face, 5_000, 2, 0.363);
+        Ok(())
+    })?;
+    report.add(measure("Search 1 million faces for up to 5,000, slowest of 200", ms(took), "ms", Some(200.0)));
+    Ok(())
+}
+
 fn tempdir_in(parent: &Path) -> std::io::Result<PathBuf> {
     let dir = parent.join(format!("scan-test-library-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;

@@ -79,6 +79,11 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             return Ok(report.passed());
         }
         "search" => checks::search(&data, &mut report)?,
+        "face-load" => {
+            checks::face_load(&data, &mut report)?;
+            println!("\n{}", report.markdown());
+            return Ok(report.passed());
+        }
         "ai" => checks::ai(&home, &data, &mut report)?,
         "screen" => screen::run(&home, &data, start, &mut report)?,
         "all" => {
@@ -97,7 +102,7 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             std::fs::write(&file, report.markdown())?;
             println!("\n{}\nResults saved to {}", report.markdown(), file.display());
         }
-        other => return Err(format!("Unknown command: {other}. Use prepare, search, ai, screen or all.").into()),
+        other => return Err(format!("Unknown command: {other}. Use prepare, search, face-load, ai, screen or all.").into()),
     }
     if let Some(part) = std::env::var_os("MF_PART").filter(|_| command != "all") {
         std::fs::write(part, report.to_lines())?;

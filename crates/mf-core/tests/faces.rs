@@ -119,3 +119,34 @@ fn saved_index_loads_the_same() {
     std::fs::write(&p, b"MFFACES1 but cut short").unwrap();
     assert!(FaceIndex::load(&p).is_err());
 }
+
+fn packed(seed: u64) -> [i8; DIM] { mf_core::faces::pack(&rand_vec(seed)).unwrap() }
+
+#[test]
+fn removed_faces_are_never_found() {
+    let mut i = filled(3_000);
+    i.organise(30, 2);
+    for s in 3_000..3_100 { i.insert(s, &packed(s as u64)); }
+    let gone = [5, 1_500, 2_999, 3_000, 3_099];
+    i.remove(&gone.into_iter().collect());
+    assert_eq!(i.len(), 3_095);
+    for g in gone { assert!(!ids(i.search(&rand_vec(g as u64), 5, 2, -1.0)).contains(&g)); }
+    for s in [0, 4, 6, 1_499, 1_501, 2_998, 3_001, 3_098] { assert_eq!(i.search(&rand_vec(s as u64), 1, 2, -1.0)[0].face, s); }
+    i.remove(&(0..3_100).collect());
+    assert!(i.is_empty() && i.search(&rand_vec(1), 5, 2, -1.0).is_empty());
+}
+#[test]
+fn ids_need_not_be_in_order() {
+    let mut i = FaceIndex::with_capacity(3);
+    for id in [7, 3, 900] { i.insert(id, &packed(id as u64)); }
+    for id in [7, 3, 900] { assert_eq!(i.search_packed(&packed(id as u64), 1, 1, 0.9)[0].face, id); }
+}
+#[test]
+fn low_scores_do_not_fill_the_list() {
+    let i = filled(50_000);
+    let start = std::time::Instant::now();
+    let hits = i.search(&rand_vec(77), 5_000, 1, 0.9);
+    assert_eq!(ids(hits), [77]);
+    // Keeping 5,000 useless faces in order is what would take long.
+    assert!(start.elapsed().as_millis() < 500, "{:?}", start.elapsed());
+}

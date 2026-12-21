@@ -90,6 +90,13 @@ pub fn face_of_someone(n: usize, r: &mut Rng) -> [f32; DIM] {
     centre.map(|c| c + 0.6 * r.signed())
 }
 
+/// A face of someone among `n / 50` made-up people, as the helper would report it.
+pub fn found_face(r: &mut Rng, n: usize) -> mf_core::helper::FoundFace {
+    let face = mf_core::engine::Face { x: 0.4, y: 0.3, w: 0.1, h: 0.13, points: [[0.0; 2]; 5], score: 0.9 };
+    let print = mf_core::faces::pack(&face_of_someone(n, r)).expect("not empty");
+    mf_core::helper::FoundFace { face, print }
+}
+
 /// `n` faces of `n / 50` made-up people.
 pub fn faces(n: usize) -> FaceIndex {
     let mut r = Rng::new(2);
