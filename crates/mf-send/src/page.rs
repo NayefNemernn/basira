@@ -2,7 +2,7 @@
 //! anywhere else.
 
 const INDEX: &str = include_str!("../phone/index.html");
-const CIPHER: &str = include_str!("../phone/noble-chacha.js");
+const CIPHER: &str = include_str!("../phone/noble-ciphers.js");
 const WORDS: &str = include_str!("../phone/words.js");
 const SCRIPT: &str = include_str!("../phone/page.js");
 
