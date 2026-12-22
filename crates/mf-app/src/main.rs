@@ -640,6 +640,12 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                 }
             }
             "stop-phone" => ui.invoke_send_stop_phone(),
+            // For measuring a phone's download with another program. The key is never written.
+            "link-file" => with_state(|s| {
+                if let Some(v) = &s.view {
+                    let _ = std::fs::write(arg, &v.send.link_without_key);
+                }
+            }),
             "wait-send" => {
                 if ui.get_send_counting() || ui.get_send_state() == "copying" {
                     next = at;

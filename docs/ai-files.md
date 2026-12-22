@@ -10,14 +10,21 @@ was changed.
 | `sface.onnx` | Turns a face into numbers that can be compared | Yaoyao Zhong and others (Beijing University of Posts and Telecommunications, China); published by OpenCV | December 2021 | Apache 2.0 |
 | `onnxruntime.dll` (Windows), `libonnxruntime.dylib` (Mac), `libonnxruntime.so` (Linux) | Runs the two files above | Microsoft | 1.31.0 | MIT |
 
+Inside Basira itself, the page shown on a phone for **Send** contains `noble-ciphers.js`
+(noble-ciphers 2.0.1 by Paul Miller, MIT, unchanged from
+https://github.com/paulmillr/noble-ciphers/releases/tag/2.0.1, SHA-256
+`254c2bd211ee19daa8a4338c9a38ac34fa92df88b83719daf7f4fc6a22ebe578`). It unlocks the files on the
+phone. It is not AI.
+
 Sources:
 
 - https://github.com/opencv/opencv_zoo, folders `models/face_detection_yunet` and
   `models/face_recognition_sface`, at 48b10fa505aeb51fbd127fc60a5c660040e823b7
 - https://github.com/microsoft/onnxruntime/releases/tag/v1.31.0
 
-None of them can use the network by itself: Basira contains no network code, and only gives
-them pixels. They make mistakes, so Basira calls every result a match, never a certainty.
+None of them can use the network by itself: they are only given pixels. Basira never uses the
+internet. It talks to a phone only while you show a QR code, and that code is in one separate
+part (`mf-send`) that the AI files never touch. They make mistakes, so Basira calls every result a match, never a certainty.
 
 ## Checksums (SHA-256)
 

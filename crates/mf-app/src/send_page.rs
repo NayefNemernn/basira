@@ -23,6 +23,8 @@ pub struct SendPage {
     /// The QR code being shown, and which of this computer's addresses it uses.
     phone: u64,
     address: usize,
+    /// The link without its key, for the development script's measuring only.
+    pub link_without_key: String,
 }
 
 fn lines(v: Vec<String>) -> ModelRc<SharedString> {
@@ -132,7 +134,7 @@ fn left_line(st: &SendState) -> String {
 impl SendPage {
     pub fn new(desk: SendDesk, allowed: bool) -> SendPage {
         desk.allow_phones(allowed);
-        SendPage { desk, what: None, asked: 0, summary: None, copying: 0, done: None, allowed, phone: 0, address: 0 }
+        SendPage { desk, what: None, asked: 0, summary: None, copying: 0, done: None, allowed, phone: 0, address: 0, link_without_key: String::new() }
     }
 
     /// The setting changed. Turning it off ends a sending.
@@ -256,7 +258,8 @@ impl SendPage {
                     ui.set_send_result_lines(lines(more));
                     self.done = Some(d);
                 }
-                SendAnswer::Showing { qr, addresses, .. } if n == self.phone => {
+                SendAnswer::Showing { qr, addresses, link } if n == self.phone => {
+                    self.link_without_key = link.split('#').next().unwrap_or("").to_string();
                     ui.set_send_qr(qr_image(&qr));
                     ui.set_send_more_addresses(addresses > 1);
                     ui.set_send_phone_line("Waiting for a phone…".into());
