@@ -107,7 +107,7 @@ impl Library {
     fn best_of(&self, person: i64, except: i64, print: &[i8; DIM]) -> Result<Vec<f32>> {
         let mut scores: Vec<f32> = self
             .connection()
-            .prepare_cached("SELECT print FROM faces WHERE person = ? AND id != ? LIMIT 1000")?
+            .prepare_cached("SELECT print FROM faces WHERE person = ? AND id != ? AND file NOT IN (SELECT file FROM face_checks WHERE fault = 'print again') LIMIT 1000")?
             .query_map([person, except], |r| {
                 let bytes = r.get_ref(0)?.as_blob()?;
                 Ok(likeness(print, &std::array::from_fn(|i| bytes.get(i).map_or(0, |b| *b as i8))))
@@ -122,7 +122,7 @@ impl Library {
     fn core_faces(&self, person: i64) -> Result<Vec<i64>> {
         let all: Vec<(i64, [i8; DIM])> = self
             .connection()
-            .prepare_cached("SELECT id, print FROM faces WHERE person = ?")?
+            .prepare_cached("SELECT id, print FROM faces WHERE person = ? AND file NOT IN (SELECT file FROM face_checks WHERE fault = 'print again')")?
             .query_map([person], |r| {
                 let bytes = r.get_ref(1)?.as_blob()?;
                 Ok((r.get(0)?, std::array::from_fn(|i| bytes.get(i).map_or(0, |b| *b as i8))))
@@ -139,7 +139,8 @@ impl Library {
     fn sample(&self, person: i64) -> Result<Vec<i64>> {
         let all: Vec<(i64, bool)> = self
             .connection()
-            .prepare_cached("SELECT c.id, c.sure FROM faces c JOIN files f ON f.key = c.file WHERE c.person = ? ORDER BY f.order_id")?
+            .prepare_cached("SELECT c.id, c.sure FROM faces c JOIN files f ON f.key = c.file WHERE c.person = ?
+                 AND c.file NOT IN (SELECT file FROM face_checks WHERE fault = 'print again') ORDER BY f.order_id")?
             .query_map([person], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_>>()?;
         let spread = |ids: Vec<i64>, n: usize| -> Vec<i64> {

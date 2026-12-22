@@ -175,8 +175,9 @@ pub(crate) fn forget_file(tx: &Transaction, file: i64) -> Result<bool> {
 /// Asks for a photo to be compared with what its faces were found in.
 pub(crate) fn look_again(tx: &Transaction, file: i64) -> Result<()> {
     // Without a content hash there is nothing to compare.
-    tx.prepare_cached("UPDATE face_checks SET fault = 'look again' WHERE file = ? AND content IS NOT NULL")?.execute([file])?;
-    tx.prepare_cached("DELETE FROM face_checks WHERE file = ? AND content IS NULL")?.execute([file])?;
+    // A photo waiting for new fingerprints is looked at anyway, and keeps its faces by place.
+    tx.prepare_cached("UPDATE face_checks SET fault = 'look again' WHERE file = ? AND content IS NOT NULL AND fault IS NOT 'print again'")?.execute([file])?;
+    tx.prepare_cached("DELETE FROM face_checks WHERE file = ? AND content IS NULL AND fault IS NOT 'print again'")?.execute([file])?;
     Ok(())
 }
 
@@ -313,9 +314,18 @@ impl Library {
         self.connection().query_row("SELECT count(*) FROM faces WHERE sure = 1", [], |r| r.get::<_, i64>(0)).map(|n| n as u64)
     }
 
-    /// Whether any photo's faces wait for new fingerprints.
+    /// Whether any photo the scan can reach waits for new fingerprints.
     pub fn printing_any(&self) -> Result<bool> {
-        Ok(self.connection().query_row("SELECT 1 FROM face_checks WHERE fault = ? LIMIT 1", [PRINT_AGAIN], |_| Ok(())).optional()?.is_some())
+        // Only photos the scan can reach: an unplugged drive must not hold everything up.
+        Ok(self
+            .connection()
+            .prepare_cached(
+                "SELECT 1 FROM face_checks c JOIN files f ON f.key = c.file JOIN roots r ON r.id = f.root
+                 WHERE c.fault = ?1 AND r.online AND f.state = ?2 LIMIT 1",
+            )?
+            .query_row(params![PRINT_AGAIN, state_code(State::Ok)], |_| Ok(()))
+            .optional()?
+            .is_some())
     }
 
     /// Whether this photo's faces wait for new fingerprints.
@@ -369,6 +379,8 @@ impl Library {
             tx.prepare_cached("DELETE FROM faces WHERE id = ?")?.execute([id])?;
         }
         tx.prepare_cached("UPDATE face_checks SET fault = NULL, faces = ? WHERE file = ?")?.execute(params![found.len() as i64, file])?;
+        // Their unsure faces were grouped by the old fingerprints: grouped again once all are done.
+        tx.execute("INSERT OR REPLACE INTO facts (name, value) VALUES (?, 1)", [REGROUP])?;
         if !lost.is_empty() {
             tidy(&tx)?;
         }
@@ -379,8 +391,7 @@ impl Library {
     /// Whether the unsure faces wait to be grouped again with new fingerprints, and none waits
     /// for its fingerprint any more.
     pub fn regroup_due(&self) -> Result<bool> {
-        let waiting: i64 = self.connection().query_row("SELECT count(*) FROM face_checks WHERE fault = ?", [PRINT_AGAIN], |r| r.get(0))?;
-        Ok(waiting == 0 && self.fact(REGROUP)?.unwrap_or(0) == 1)
+        Ok(!self.printing_any()? && self.fact(REGROUP)?.unwrap_or(0) == 1)
     }
 
     pub fn regrouped(&mut self) -> Result<()> {
@@ -438,11 +449,18 @@ impl Library {
 
     /// Marks a photo whose faces could not be looked for, so it is not tried again.
     pub fn fail_faces(&mut self, file: i64, fault: &str) -> Result<()> {
-        self.connection().execute(
-            "INSERT OR REPLACE INTO face_checks (file, faces, fault) VALUES (?, 0, ?)",
-            params![file, fault],
-        )?;
-        Ok(())
+        let tx = self.transaction()?;
+        // Faces still holding the old matcher's fingerprints cannot be compared with any other.
+        let waiting = tx
+            .prepare_cached("SELECT 1 FROM face_checks WHERE file = ? AND fault = ?")?
+            .query_row(params![file, PRINT_AGAIN], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if waiting && forget_file(&tx, file)? {
+            tidy(&tx)?;
+        }
+        tx.execute("INSERT OR REPLACE INTO face_checks (file, faces, fault) VALUES (?, 0, ?)", params![file, fault])?;
+        tx.commit()
     }
 
     /// The content hash the photo had when its faces were found.
@@ -456,7 +474,7 @@ impl Library {
 
     /// The photo is the same as before, so its faces still hold.
     pub(crate) fn still_the_same(&mut self, file: i64) -> Result<()> {
-        self.connection().execute("UPDATE face_checks SET fault = NULL WHERE file = ?", [file])?;
+        self.connection().execute("UPDATE face_checks SET fault = NULL WHERE file = ? AND fault IS NOT 'print again'", [file])?;
         Ok(())
     }
 

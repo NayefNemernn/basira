@@ -115,13 +115,14 @@ fn confirmed_faces_are_listed_with_their_place() {
 fn levels_are_tuned_from_confirmed_people_once() {
     use mf_core::grouping::Levels;
     let d = tempfile::tempdir().unwrap();
-    // Five people in 60 photos each, a day apart.
-    let photos: Vec<_> = (0..300).map(|i| (1_700_000_000 + i as i64 * 86_400, Some(i as i64), vec![print(i % 5, (i / 5) % 60)])).collect();
+    // Ten people in 30 photos each, a day apart.
+    let photos: Vec<_> = (0..300).map(|i| (1_700_000_000 + i as i64 * 86_400, Some(i as i64), vec![print(i % 10, (i / 10) % 30)])).collect();
     let (mut lib, ids) = library(d.path(), &photos);
-    for w in 0..5 { person(&mut lib, ids.iter().skip(w).step_by(5).map(|f| f[0]).collect(), &format!("P{w}")); }
+    for w in 0..10 { person(&mut lib, ids.iter().skip(w).step_by(10).map(|f| f[0]).collect(), &format!("P{w}")); }
     let tuned = mf_core::accuracy::tuned_levels(&lib, &Levels::DEFAULT).unwrap().expect("enough is confirmed");
     assert!(tuned.possible <= tuned.strong && tuned.strong < Levels::DEFAULT.strong, "{tuned:?}");
-    assert!(tuned.possible >= mf_core::faces::SAME_PERSON);
+    // Lowered at most a little below the matcher's own levels.
+    assert!(tuned.strong >= Levels::DEFAULT.strong - 0.05 - 1e-6 && tuned.possible >= Levels::DEFAULT.possible - 0.05 - 1e-6, "{tuned:?}");
     assert_eq!(mf_core::accuracy::tuned_levels(&lib, &tuned).unwrap(), None, "nothing new to tune");
 }
 #[test]
@@ -130,4 +131,13 @@ fn too_little_confirmed_tunes_nothing() {
     let (mut lib, ids) = library(d.path(), &[(0, None, vec![print(1, 0)]), (90_000, None, vec![print(1, 1)])]);
     person(&mut lib, ids.concat(), "A");
     assert_eq!(mf_core::accuracy::tuned_levels(&lib, &mf_core::grouping::Levels::DEFAULT).unwrap(), None);
+}
+#[test]
+fn a_few_people_do_not_tune_and_levels_never_drop_far() {
+    use mf_core::grouping::Levels;
+    let d = tempfile::tempdir().unwrap();
+    let photos: Vec<_> = (0..300).map(|i| (1_700_000_000 + i as i64 * 86_400, Some(i as i64), vec![print(i % 5, (i / 5) % 60)])).collect();
+    let (mut lib, ids) = library(d.path(), &photos);
+    for w in 0..5 { person(&mut lib, ids.iter().skip(w).step_by(5).map(|f| f[0]).collect(), &format!("P{w}")); }
+    assert_eq!(mf_core::accuracy::tuned_levels(&lib, &Levels::DEFAULT).unwrap(), None, "5 people are too few");
 }

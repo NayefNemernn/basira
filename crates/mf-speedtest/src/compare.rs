@@ -130,6 +130,11 @@ pub fn run(home: &Path, models: &Path, library: &Path, out: &Path) -> crate::Out
     // A copy is read, so the library itself is never changed, even by an upgrade.
     let copy = std::env::temp_dir().join(format!("basira-compare-{}.db", std::process::id()));
     std::fs::copy(library, &copy)?;
+    // Recent changes may still be in the journal beside it.
+    let wal = PathBuf::from(format!("{}-wal", library.display()));
+    if wal.is_file() {
+        std::fs::copy(&wal, format!("{}-wal", copy.display()))?;
+    }
     let result = compare(home, models, &copy, &password, out);
     let _ = std::fs::remove_file(&copy);
     for end in ["-wal", "-shm"] {

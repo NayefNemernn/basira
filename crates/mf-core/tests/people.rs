@@ -367,3 +367,64 @@ fn levels_are_kept_per_library_and_forgotten_with_a_new_matcher() {
     lib.start_matcher(-5).unwrap();
     assert_eq!(lib.levels().unwrap(), Levels::DEFAULT);
 }
+
+// ---- The review of the matcher switch ----
+
+#[test]
+fn a_new_file_time_keeps_the_wait_for_new_prints() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 1);
+    lib.put_faces(keys[0], Some(9), &[face(1)]).unwrap();
+    lib.start_matcher(2).unwrap();
+    let mut e = entry("p000.jpg", 1_000_000);
+    e.modified = 99;
+    lib.upsert(&[e]).unwrap();
+    assert!(lib.printing_again(keys[0]).unwrap(), "still waiting, not just compared");
+    assert_eq!(mf_core::face_store::FaceStore::load(&lib).unwrap().len(), 0);
+}
+#[test]
+fn a_photo_that_fails_while_printing_again_keeps_no_old_print() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 1);
+    lib.put_faces(keys[0], Some(9), &[face(1)]).unwrap();
+    lib.start_matcher(2).unwrap();
+    lib.fail_faces(keys[0], "Damaged").unwrap();
+    assert!(lib.faces_of(keys[0]).unwrap().is_empty());
+    assert_eq!(mf_core::face_store::FaceStore::load(&lib).unwrap().len(), 0);
+    assert_eq!(lib.face_failures().unwrap(), 1);
+}
+#[test]
+fn an_unplugged_drive_does_not_hold_up_regrouping() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 1);
+    let away = d.path().join("away");
+    std::fs::create_dir_all(&away).unwrap();
+    let root = lib.add_root(&away, None).unwrap();
+    let mut e = entry("q.jpg", 5);
+    e.root = root;
+    let other = lib.upsert(&[e]).unwrap()[0];
+    lib.put_faces(keys[0], None, &[face(1)]).unwrap();
+    lib.put_faces(other, None, &[face(2)]).unwrap();
+    lib.start_matcher(2).unwrap();
+    lib.set_root_online(root, false, &away).unwrap();
+    lib.print_again(keys[0], &[face(3)]).unwrap();
+    assert!(lib.regroup_due().unwrap());
+    assert!(!lib.printing_any().unwrap());
+}
+#[test]
+fn old_prints_are_not_used_to_offer_faces() {
+    use mf_core::grouping::{unsure, Levels};
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 3);
+    // A: an old face (photo 0) and a renewed one (photo 1). Photo 2: someone new, alike the old print.
+    let spike = |n: usize| { let mut f = face(0); f.print = [0; 128]; f.print[n] = 127; f };
+    let a_old = lib.put_faces(keys[0], None, &[spike(0)]).unwrap()[0];
+    let a_new = lib.put_faces(keys[1], None, &[spike(5)]).unwrap()[0];
+    let a = new_person(&mut lib, &[a_old, a_new]);
+    lib.start_matcher(2).unwrap();
+    lib.print_again(keys[1], &[spike(5)]).unwrap();
+    lib.put_faces(keys[2], None, &[spike(0)]).unwrap();
+    let store = mf_core::face_store::FaceStore::load(&lib).unwrap();
+    let offered = unsure(&lib, &store, a, &Levels::DEFAULT, 10).unwrap();
+    assert!(offered.is_empty(), "{offered:?}");
+}

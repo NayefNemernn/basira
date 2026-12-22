@@ -16,6 +16,10 @@ const SAME_PER_PERSON: usize = 200;
 const MOST_FACES: usize = 3_000;
 const MOST_PHOTOS: usize = 20_000;
 const FEWEST_SAME: usize = 300;
+/// Levels are tuned only from this many confirmed people, so two unlike people cannot lower them.
+const FEWEST_PEOPLE: usize = 10;
+/// The most a library's answers may lower a level below the matcher's own.
+const MOST_LOWER: f32 = 0.05;
 const FEWEST_DIFFERENT: usize = 20_000;
 
 /// How alike pairs of faces are, from -1 to 1.
@@ -151,7 +155,14 @@ pub fn suggest(pairs: &Pairs) -> Option<Suggested> {
 /// Levels from this library's confirmed people, if enough is confirmed and they differ from
 /// `now` by at least 0.01. Small steps are left alone, since each change groups faces again.
 pub fn tuned_levels(lib: &Library, now: &Levels) -> Result<Option<Levels>> {
-    let Some(s) = suggest(&pairs(lib)?) else { return Ok(None) };
+    let people = confirmed(lib)?.chunk_by(|a, b| a.person == b.person).count();
+    if people < FEWEST_PEOPLE {
+        return Ok(None);
+    }
+    let Some(mut s) = suggest(&pairs(lib)?) else { return Ok(None) };
+    // A library's own answers may make matching stricter, but looser only a little.
+    s.levels.strong = s.levels.strong.max(Levels::DEFAULT.strong - MOST_LOWER);
+    s.levels.possible = s.levels.possible.max(Levels::DEFAULT.possible - MOST_LOWER).min(s.levels.strong);
     let moved = (s.levels.strong - now.strong).abs().max((s.levels.possible - now.possible).abs());
     Ok((moved >= 0.01).then_some(s.levels))
 }
