@@ -69,6 +69,9 @@ The bottom line shows how far it has come.
 **People** at the top shows everyone Basira found, with the most photos first.
 Click someone to see every photo they are in.
 
+- **Basira learns from you:** each time you press **All correct** or fix wrong photos, Basira
+  checks how alike your confirmed people look in your own photos, and sets how strict "Strong" and
+  "Possible" are for your library. Confirming 20 to 30 people makes matching noticeably better.
 - **Add a name:** click "Add a name" and type it, in Arabic or English. You can then find them by
   typing the name in the search box.
 - **Wrong photos:** click **Choose photos**, choose the wrong ones, then **Not this person**

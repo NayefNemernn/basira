@@ -68,3 +68,11 @@ The index is now encrypted with SQLCipher 4.21. On this Mac, with 500,000 files,
 The app opens a 500,000-file library in under 0.1 s on the Mac and 0.7 s on the slowed machine,
 scrolls rows without a pause over 50 ms, even during a scan. Name search meets its 0.2 s target
 on the Mac (40–60 ms) but not yet on the slowed machine (up to 330 ms). Full numbers: `plan-2-results.md`.
+
+## Faces (Plan 3)
+
+Faces are found after the previews, on a helper program that keeps little memory and is
+restarted if a photo stops it. The user's own report showed SFace was not accurate enough on
+soldiers in helmets and sunglasses, so the matcher is now EdgeFace base reduced to 128 numbers,
+with levels each library tunes from its confirmed people. Full numbers: `plan-3-results.md` and
+`face-accuracy.md`. Licence to confirm with the team: EdgeFace is for non-commercial use only.

@@ -139,7 +139,7 @@ Events start as groups of files close in time. A gap of about 6 hours starts a n
 The app does not work out the type of event from the pictures alone (for example, "this looks like a wedding"). Without a useful folder, person or document text, the event is shown by its date until the user names it. [Call]
 
 ### 5.4 Faces
-- Detector: YuNet (MIT, 224 KB). Recogniser: SFace (Apache 2.0, 36.9 MB).
+- Detector: YuNet (MIT, 224 KB). Recogniser: SFace (Apache 2.0, 36.9 MB) at first; replaced in Plan 3 by EdgeFace base reduced to 128 numbers (CC BY-NC-SA 4.0, 73 MB), after the user's accuracy report. Match levels start at Strong 0.46 and Possible 0.40 and are tuned per library from confirmed people. Previews are made before faces. See `docs/results/face-accuracy.md`.
 - YuNet works best with faces about 10 to 300 pixels wide, so large photos are resized and checked at more than one scale.
 - Each face is stored as a 128-number fingerprint, compressed to one byte per number: about 128 MB for 1 million faces. Search compares against all of them in memory.
 - Videos: sample scene changes, at most 1 frame every 5 seconds and 60 frames per video. [Call]
@@ -231,7 +231,7 @@ Previews need about 15 KB each, or roughly 7.5 GB for 500,000 photos. The app ch
 - Originals are opened read-only, except for an approved move.
 - Face data stays in the local index. One button deletes all face data, including from the automatic backups.
 - The index and the saved previews are encrypted with a password asked for when the app opens, because the users are military. Originals are left as they are. A lost password cannot be recovered; the folder would need a new scan. Plan 2 builds this and repeats the search speed test with it on. [Call]
-- The app keeps a list of every AI file and library it contains, with its source, version and checksum, so the user's organisation can review them before use. Some of the models come from Chinese research teams (PP-OCR, YuNet, SFace), which some organisations restrict. [Call]
+- The app keeps a list of every AI file and library it contains, with its source, version and checksum, so the user's organisation can review them before use. Some of the models come from Chinese research teams (PP-OCR, YuNet), which some organisations restrict. [Call]
 - Database changes are crash-safe, and user names and corrections are backed up automatically.
 
 ## 8. Technology
