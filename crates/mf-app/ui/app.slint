@@ -9,6 +9,7 @@ import { BottomBar, YearMark } from "scanline.slint";
 import { SearchPage } from "search.slint";
 import { PeoplePage, PersonPage, Question, PosterItem, FaceTile } from "people.slint";
 import { FacesPage, HeadItem, FaceMark } from "faces.slint";
+import { SendPanel } from "send.slint";
 
 export { Words, Sizes, RowItem, TileItem, Fact, YearMark, HeadItem, FaceMark, PosterItem, FaceTile }
 
@@ -63,6 +64,42 @@ export component App inherits Window {
     in property <string> group-sub;
     in property <[TileItem]> tiles;
     in property <string> group-back;
+    in property <bool> group-choosing;
+    in property <int> group-chosen;
+    callback group-toggle-choosing();
+    // Send panel
+    in property <string> send-title;
+    in property <string> send-state: "look";
+    in property <bool> send-counting;
+    in property <bool> send-can-send;
+    in property <[string]> send-lines;
+    in property <string> send-folder-offer;
+    in-out property <bool> send-clean: true;
+    in-out property <bool> send-smaller;
+    in property <bool> send-show-copies;
+    in property <string> send-progress;
+    in property <string> send-result;
+    in property <[string]> send-result-lines;
+    callback send-open();
+    callback send-whole-folder();
+    callback send-to-folder();
+    callback send-stop();
+    callback send-open-folder();
+    callback send-changed();
+    callback send-closed();
+    in property <bool> send-phone-ok;
+    in property <image> send-qr;
+    in property <string> send-phone-line;
+    in property <string> send-left;
+    in property <bool> send-more-addresses;
+    in-out property <bool> send-help-open;
+    callback send-show-qr();
+    callback send-allow();
+    callback send-not-now();
+    callback send-stop-phone();
+    callback send-other-address();
+    in property <bool> send-phones-allowed;
+    callback toggle-send-phones();
     // Photo page
     in property <image> photo;
     in property <string> photo-name;
@@ -254,6 +291,8 @@ export component App inherits Window {
                 open-row(i) => { root.open-row(i); }
                 kind-chosen(i) => { root.kind-chosen(i); }
                 folder-first(i) => { root.folder-first(i); }
+                can-send: root.search-header != "";
+                send => { root.send-open(); }
             }
             if root.page == "people": PeoplePage {
                 posters: root.posters;
@@ -292,6 +331,7 @@ export component App inherits Window {
                 new-person => { root.person-new(); }
                 all-correct => { root.person-all-correct(); }
                 open-row(i) => { root.open-row(i); }
+                send => { root.send-open(); }
             }
             if root.page == "faces": FacesPage {
                 choosing: root.faces-choosing;
@@ -312,12 +352,17 @@ export component App inherits Window {
                 slid => { root.faces-slid(); }
                 open-person => { root.open-matched-person(); }
                 another => { root.choose-photo(); }
+                send => { root.send-open(); }
             }
             if root.page == "group": GroupPage {
                 title: root.group-title;
                 sub: root.group-sub;
                 back-text: root.group-back;
                 tiles: root.tiles;
+                choosing: root.group-choosing;
+                chosen: root.group-chosen;
+                send => { root.send-open(); }
+                toggle-choosing => { root.group-toggle-choosing(); }
                 scrolled(d) => { root.scrolled(d); }
                 open-tile(i) => { root.open-tile(i); }
                 back => { root.back(); }
@@ -369,6 +414,7 @@ export component App inherits Window {
             fh: root.photo-fh;
             back => { root.back(); }
             step(d) => { root.step(d); }
+            send => { root.send-open(); }
             init => { self.focus(); }
         }
 
@@ -392,6 +438,41 @@ export component App inherits Window {
             }
         }
 
+        if root.panel == "send": SidePanel {
+            width: min(420px, parent.width);
+            x: parent.width - self.width;
+            title: root.send-title;
+            close => { root.panel = ""; root.send-closed(); }
+            Flickable { content-height: send-panel.preferred-height; send-panel := SendPanel {
+                state: root.send-state;
+                counting: root.send-counting;
+                can-send: root.send-can-send;
+                lines: root.send-lines;
+                folder-offer: root.send-folder-offer;
+                clean <=> root.send-clean;
+                smaller <=> root.send-smaller;
+                show-copies: root.send-show-copies;
+                progress: root.send-progress;
+                result: root.send-result;
+                result-lines: root.send-result-lines;
+                phone-ok: root.send-phone-ok;
+                qr: root.send-qr;
+                phone-line: root.send-phone-line;
+                left: root.send-left;
+                more-addresses: root.send-more-addresses;
+                help-open <=> root.send-help-open;
+                show-qr => { root.send-show-qr(); }
+                allow => { root.send-allow(); }
+                not-now => { root.send-not-now(); }
+                stop-phone => { root.send-stop-phone(); }
+                other-address => { root.send-other-address(); }
+                whole-folder => { root.send-whole-folder(); }
+                to-folder => { root.send-to-folder(); }
+                stop => { root.send-stop(); }
+                open-folder => { root.send-open-folder(); }
+                changed => { root.send-changed(); }
+            } }
+        }
         if root.panel == "about": SidePanel {
             width: min(420px, parent.width);
             x: parent.width - self.width;
@@ -435,6 +516,10 @@ export component App inherits Window {
                 HorizontalLayout { alignment: start; Outlined { text: root.faces-on ? Words.faces-find-on : Words.faces-find-off; clicked => { root.toggle-faces(); } } }
                 HorizontalLayout { alignment: start; Outlined { text: Words.faces-delete; clicked => { root.delete-faces(); } } }
                 if root.faces-note != "": Text { text: root.faces-note; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+                Rectangle { height: 18px; }
+                Text { text: Words.send-to-phones; color: Theme.text; font-size: 15px; font-weight: 500; }
+                Text { text: Words.send-to-phones-line; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout { alignment: start; Outlined { text: root.send-phones-allowed ? Words.send-to-phones-on : Words.send-to-phones-off; clicked => { root.toggle-send-phones(); } } }
             } }
         }
     }

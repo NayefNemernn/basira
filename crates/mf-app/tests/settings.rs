@@ -9,7 +9,7 @@ fn settings_round_trip() {
     let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let d = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("MF_CONFIG_DIR", d.path()) };
-    let s = Settings { index_dir: d.path().join("مكتبة الصور"), motion: false };
+    let s = Settings { index_dir: d.path().join("مكتبة الصور"), motion: false, send_to_phones: true };
     s.save().unwrap();
     assert_eq!(Settings::load(), s);
     let text = std::fs::read_to_string(d.path().join("settings.json")).unwrap();
@@ -22,6 +22,7 @@ fn missing_settings_use_defaults() {
     unsafe { std::env::set_var("MF_CONFIG_DIR", d.path().join("not yet")) };
     let s = Settings::load();
     assert!(s.motion);
+    assert!(!s.send_to_phones, "off until the user allows it");
     assert!(s.index_dir.ends_with("Library"), "{:?}", s.index_dir);
     std::fs::create_dir_all(d.path().join("broken")).unwrap();
     std::fs::write(d.path().join("broken").join("settings.json"), "{ not json").unwrap();

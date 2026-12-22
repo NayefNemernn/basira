@@ -12,6 +12,7 @@ path = "src/lib.rs"
 
 [dependencies]
 mf-core = { path = "../mf-core" }
+mf-send = { path = "../mf-send" }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "=1.0.230", features = ["derive"] }

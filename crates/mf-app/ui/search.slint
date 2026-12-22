@@ -1,4 +1,4 @@
-import { Theme, Link } from "theme.slint";
+import { Theme, Link, Outlined } from "theme.slint";
 import { Words } from "text.slint";
 import { RowItem, Sizes } from "library.slint";
 import { PosterItem } from "people.slint";
@@ -15,6 +15,8 @@ export component SearchPage inherits Rectangle {
     callback open-row(int);
     callback kind-chosen(int);
     callback folder-first(int);
+    in property <bool> can-send;
+    callback send();
 
     clip: true;
     private property <length> strip-x: root.width < 820px ? 16px : 332px;
@@ -69,6 +71,7 @@ export component SearchPage inherits Rectangle {
             }
         }
         Text { x: Theme.edge; y: 50px; text: root.header; color: Theme.soft; font-size: 14px; }
+        if root.can-send: Outlined { x: root.width - Theme.edge - self.width; y: 10px; width: self.min-width; text: Words.send; clicked => { root.send(); } }
     }
 
     if root.empty != "": Text {

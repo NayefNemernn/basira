@@ -243,8 +243,8 @@ impl std::fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// The layout of the library's tables. 2 added faces and people.
-const LAYOUT: i64 = 3;
+/// The layout of the library's tables. 2 added faces and people, 4 the folders of copies.
+const LAYOUT: i64 = 4;
 
 impl From<rusqlite::Error> for OpenError {
     fn from(e: rusqlite::Error) -> Self {
@@ -385,6 +385,7 @@ impl Library {
                  tokenize = 'unicode61 remove_diacritics 2');",
         )?;
         tx.execute_batch(crate::people::TABLES)?;
+        tx.execute_batch(crate::copies::TABLES)?;
         // RAW photos could not be read before layout 2.
         if from < 2 {
             retry_kinds(&tx, &["cr2", "nef", "arw", "dng"])?;

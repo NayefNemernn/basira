@@ -108,6 +108,12 @@ impl Faces {
         }
     }
 
+    /// The keys of the files shown at the slider's level, for Send.
+    pub fn shown_files(&self) -> Vec<i64> {
+        let Some(s) = &self.search else { return Vec::new() };
+        s.strong.iter().chain(&s.possible).flat_map(|r| r.files.iter().map(|f| f.0.key)).collect()
+    }
+
     pub fn row(&self, i: usize) -> Option<MatchRow> {
         let s = self.search.as_ref()?;
         s.strong.iter().chain(&s.possible).nth(i).cloned()

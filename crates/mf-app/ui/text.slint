@@ -94,6 +94,35 @@ export global Words {
     out property <string> no-people: "Nobody is in at least 3 photos yet. Choose “Show everyone” to see the rest.";
     out property <string> no-faces: "No faces have been found yet.";
 
+    // Send and Save to a folder
+    out property <string> send: "Send";
+    out property <string> choose-files: "Choose files";
+    out property <string> counting: "Counting…";
+    out property <string> copies: "Copies";
+    out property <string> smaller-faster: "Smaller, faster";
+    out property <string> full-quality: "Full quality";
+    out property <string> location: "Location";
+    out property <string> remove-place: "Remove the place and camera details from photos";
+    out property <string> save-to-folder: "Save to a folder";
+    out property <string> stop: "Stop";
+    out property <string> open-folder: "Open folder";
+    out property <string> folder-not-locked: "The new folder is an ordinary folder. It is not locked with the Basira password.";
+    out property <string> nothing-to-send: "Nothing here can be sent right now.";
+    out property <string> show-qr: "Show QR code";
+    out property <string> allow-question: "Basira can send files to a phone on the same Wi-Fi. Nothing goes to the internet.";
+    out property <string> allow: "Allow";
+    out property <string> scan-with-phone: "Scan with the phone's camera. The phone must be on the same Wi-Fi as this computer.";
+    out property <string> stop-sending: "Stop sending";
+    out property <string> not-working: "Not working?";
+    out property <string> not-working-help: "The phone must be on the same Wi-Fi as this computer. Guest and public Wi-Fi often keep devices apart: then use the computer's own hotspot. On Windows: Settings, Network, Mobile hotspot, turn it on, connect the phone to it, then press “Try another connection”. On Windows, the first time, a firewall window may ask about Basira: allow it on private networks. Some managed computers need an administrator to allow it once.";
+    out property <string> try-another: "Try another connection";
+    out property <string> phone-unprotected: "Once a file is on a phone, Basira cannot protect it or delete it.";
+    out property <string> hotspot-safest: "Safest: the computer's own hotspot, with only this phone on it.";
+    out property <string> send-to-phones: "Sending to phones";
+    out property <string> send-to-phones-line: "Basira never uses the internet. It talks to a phone only while you show a QR code.";
+    out property <string> send-to-phones-on: "Allow sending to phones: on";
+    out property <string> send-to-phones-off: "Allow sending to phones: off";
+
     // Settings
     out property <string> index-folder: "Index folder";
     out property <string> index-folder-line: "The encrypted library and its previews are kept here. Your own files are never changed or moved.";
@@ -120,7 +149,7 @@ export global Words {
 
     // About
     out property <string> version: "Version";
-    out property <string> offline-line: "Works fully offline. Nothing leaves this computer.";
+    out property <string> offline-line: "Basira never uses the internet. It talks to a phone only while you show a QR code.";
     out property <string> included: "Included libraries";
-    out property <string> libraries: "Slint (Royalty-free licence 2.0)\nSQLCipher and OpenSSL (BSD-style and Apache 2.0)\nSQLite (public domain)\nONNX Runtime (MIT)\nYuNet face finder (MIT) and SFace face matcher (Apache 2.0), from OpenCV\nimage, jpeg-decoder, kamadak-exif (MIT or Apache 2.0)\nrusqlite, regex, serde, rfd (MIT or Apache 2.0)";
+    out property <string> libraries: "Slint (Royalty-free licence 2.0)\nSQLCipher and OpenSSL (BSD-style and Apache 2.0)\nSQLite (public domain)\nONNX Runtime (MIT)\nYuNet face finder (MIT) and SFace face matcher (Apache 2.0), from OpenCV\nimage, jpeg-decoder, kamadak-exif (MIT or Apache 2.0)\nrusqlite, regex, serde, rfd (MIT or Apache 2.0)\nchacha20poly1305, getrandom, if-addrs (MIT or Apache 2.0), qrcodegen (MIT)\nnoble-ciphers, inside the phone page (MIT)";
 }

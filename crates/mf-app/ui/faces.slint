@@ -58,6 +58,7 @@ export component FacesPage inherits Rectangle {
     callback slid();
     callback open-person();
     callback another();
+    callback send();
 
     clip: true;
     private property <length> strip-x: root.width < 820px ? 16px : 332px;
@@ -88,6 +89,7 @@ export component FacesPage inherits Rectangle {
             }
             if root.has-results: Text { x: root.width - 260px - Theme.edge; y: 58px; text: Words.fewer-surer; color: Theme.dim; font-size: 13px; }
             if root.has-results: Text { x: root.width - self.width - Theme.edge; y: 58px; text: Words.more-less-sure; color: Theme.dim; font-size: 13px; }
+            if root.has-results: Outlined { x: root.width - self.width - Theme.edge; y: 100px; width: self.min-width; text: Words.send; clicked => { root.send(); } }
         }
         if root.message != "": Text {
             x: Theme.edge; y: 190px; width: min(root.width - 2 * Theme.edge, 760px);

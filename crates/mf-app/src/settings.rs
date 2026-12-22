@@ -11,11 +11,13 @@ pub struct Settings {
     pub index_dir: PathBuf,
     /// Short movements when opening rows and photos.
     pub motion: bool,
+    /// The user allowed sending to phones. Until then the network part never starts.
+    pub send_to_phones: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { index_dir: config_dir().join("Library"), motion: true }
+        Settings { index_dir: config_dir().join("Library"), motion: true, send_to_phones: false }
     }
 }
 

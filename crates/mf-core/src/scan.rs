@@ -151,6 +151,8 @@ pub fn list(lib: &mut Library, root: i64, stop: &AtomicBool, progress: &dyn Fn(u
 
     // What is left in `known` at the end was not found, so it was deleted.
     let mut known = lib.known(root)?;
+    // Folders of copies Basira made: their files are not new photos.
+    let made = crate::copies::made_paths(lib)?;
     // Folders that could not be read: their known files are kept, not removed.
     let mut unread: Vec<String> = Vec::new();
     let mut batch: Vec<Entry> = Vec::with_capacity(BATCH);
@@ -204,7 +206,10 @@ pub fn list(lib: &mut Library, root: i64, stop: &AtomicBool, progress: &dyn Fn(u
             };
             let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             if kind.is_dir() {
-                folders.push((entry.path(), rel));
+                let path = entry.path();
+                if !made.contains(&path) {
+                    folders.push((path, rel));
+                }
                 continue;
             }
             if !kind.is_file() {

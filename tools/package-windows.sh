@@ -31,7 +31,7 @@ mkdir -p "$app/ai"
 cp vendor/runtime/windows/onnxruntime.dll vendor/models/yunet.onnx vendor/models/edgeface.onnx "$app/ai/"
 {
   cat docs/ai-files.md
-  for f in yunet edgeface onnxruntime; do printf '\n\n======== %s ========\n\n' "$f"; cat "docs/licences/$f.txt"; done
+  for f in yunet edgeface onnxruntime noble-ciphers; do printf '\n\n======== %s ========\n\n' "$f"; cat "docs/licences/$f.txt"; done
   printf '\n\n======== Parts used by onnxruntime ========\n\n'
   unzip -p vendor/archives/onnxruntime-win-x64-1.31.0.zip '*/ThirdPartyNotices.txt'
 } > "$app/ai/Licences.txt"

@@ -26,7 +26,7 @@ The most important requirement is that it is light, works on old PCs and does no
 
 **Goals**
 - Windows 10 or newer, macOS and Linux. [User]
-- Fully offline, including the AI. [User]
+- Fully offline, including the AI. [User] Basira never uses the internet. It talks to a phone only while you show a QR code (see `2026-12-21-send-to-phone-design.md`). [User]
 - Speed targets in section 6.
 
 **Not in the first version** [Call]
@@ -227,7 +227,7 @@ Previews need about 15 KB each, or roughly 7.5 GB for 500,000 photos. The app ch
 
 ## 7. Privacy and safety
 
-- No network code in the app, no telemetry and no automatic updates. Models are in the installer. Tests run with networking blocked.
+- Basira never uses the internet. It talks to a phone only while you show a QR code; all of that code is in `mf-send`, and a test checks that no other part can open a connection. No telemetry and no automatic updates. Models are in the installer. Tests run with networking blocked.
 - Originals are opened read-only, except for an approved move.
 - Face data stays in the local index. One button deletes all face data, including from the automatic backups.
 - The index and the saved previews are encrypted with a password asked for when the app opens, because the users are military. Originals are left as they are. A lost password cannot be recovered; the folder would need a new scan. Plan 2 builds this and repeats the search speed test with it on. [Call]
@@ -261,6 +261,7 @@ Each step ends with something that can be used and tested.
 - A set of damaged, huge and oddly named files that must never crash the app.
 - Face accuracy measured on photos the user is allowed to use, to set the default strictness.
 - Speed targets checked at every step, not only at the end.
+- Sending: nothing listens before "Show QR code"; wrong secrets, a second phone, numbers outside the selection, time over, Stop and Lock all get nothing; recorded traffic holds no name, content or key; copies never overwrite and leave originals unchanged.
 
 ## 11. Left to the builder
 

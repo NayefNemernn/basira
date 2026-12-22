@@ -1,7 +1,7 @@
 # Basira: how to use
 
 This is the first working version. It finds and shows your photos, videos and documents
-by date and by name. It works fully offline: nothing is ever sent anywhere.
+by date and by name. Basira never uses the internet. It talks to a phone only while you show a QR code.
 
 ## Start
 
@@ -97,6 +97,54 @@ In **Settings**, under **Faces**:
 Finding faces is the slowest part. As a guide, see "Speed" in the results file that comes with
 this version. Basira can be used, and photos searched, while it works.
 
+## Send to a phone, or save to a folder
+
+**Send** is on a person's page, an event, an open photo, search results and photo search results.
+On an event, **Choose files** lets you tick only some files; on a person's page, **Choose photos**
+does the same. The panel says how many files will go, and which are left out and why: files on a
+drive that is not connected, files only in the cloud, and files larger than 500 MB for a phone.
+
+- **Remove the place and camera details from photos** is on at first. Photos go without their
+  place, camera and other hidden details. Videos and documents go as they are. Photos whose
+  details Basira cannot remove yet, such as HEIC from iPhones, are left out; turn this off to
+  send them as they are.
+- **Smaller, faster** sends photos at most 2048 pixels wide, for a phone. **Full quality** sends
+  them as they are (without the details, when that is on).
+
+### Save to a folder
+
+Choose where. Basira makes one new folder there, named after the person, event or folder, and
+copies the files into it. Your originals are never moved or changed, and nothing is ever
+replaced: two files with one name become `name.jpg` and `name (2).jpg`. **Stop** stops the copy;
+no half file is left. The new folder is an ordinary folder, not locked with your password.
+Basira remembers it, so the copies are not taken for new photos.
+
+### Show QR code
+
+The first time, Basira asks to allow sending to phones. You can turn it off again in **Settings**.
+
+1. Put the phone on the **same Wi-Fi** as the computer.
+2. Press **Show QR code** and scan it with the phone's camera. The phone needs no app: its
+   browser opens a page with the files.
+3. On the phone, tap a file to see it large, then press and hold a photo to save it to the
+   gallery, or press **Save**. **Save all** gives one ZIP file.
+
+Only the first phone that opens the code can use it. The code works for 10 minutes, and stops
+at once with **Stop sending**, when you close the panel, lock Basira or close it. Everything is
+locked on the way, and only the chosen files can be reached.
+
+**If the phone cannot connect:**
+
+- The phone must be on the same Wi-Fi. Guest and public Wi-Fi often keep devices apart.
+- Then use the computer's own hotspot: on Windows, **Settings**, **Network**, **Mobile hotspot**,
+  turn it on, connect the phone to it, and press **Try another connection**. This is also the
+  safest way, with only the phone on it.
+- **Windows firewall:** the first time, Windows may ask whether Basira may use the network.
+  Allow it on **private networks**. On some managed computers an administrator must allow it once.
+
+**Once a file is on a phone, Basira cannot protect it or delete it.** The phone's own lock is
+all that protects it from then on.
+
 ## Lock
 
 **Lock** at the top closes the library. The password opens it again.
@@ -108,7 +156,6 @@ this version. Basira can be used, and photos searched, while it works.
 - Finding and removing duplicate files (for example copies left on the Desktop).
 - Video previews: videos show as a plain tile for now.
 - Faces in videos, and in iPhone photos saved as HEIC.
-- Sending files to a phone by QR code, and saving chosen files into one folder.
 - Arabic menus: the buttons are in English for now; Arabic names and searches already work.
 
 These come in the next versions.

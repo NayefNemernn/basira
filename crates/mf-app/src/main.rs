@@ -25,6 +25,7 @@ mod faces_page;
 mod library_view;
 mod measure;
 mod people_page;
+mod send_page;
 use library_view::View;
 
 /// What the window keeps while it is open. It lives on the display thread only.
@@ -225,6 +226,49 @@ fn main() {
     on!(on_delete_faces, |v, ui| v.delete_faces(ui));
     on!(on_open_found_person, |v, ui, i| v.open_found_person(ui, i.max(0) as usize));
     on!(on_open_matched_person, |v, ui| v.open_matched_person(ui));
+    on!(on_group_toggle_choosing, |v, ui| v.toggle_choosing(ui));
+    on!(on_send_open, |v, ui| v.open_send(ui));
+    on!(on_send_whole_folder, |v, ui| v.send.whole_folder(ui));
+    on!(on_send_stop, |v, _ui| v.send.stop());
+    on!(on_send_changed, |v, ui| v.send.changed(ui));
+    on!(on_send_closed, |v, _ui| v.send.closed());
+    on!(on_send_show_qr, |v, ui| v.send.show_qr(ui));
+    on!(on_send_not_now, |v, ui| v.send.not_now(ui));
+    on!(on_send_stop_phone, |v, ui| v.send.stop_phone(ui));
+    on!(on_send_other_address, |v, ui| v.send.other_address(ui));
+    // Allowing sending to phones, in the panel the first time or in Settings.
+    fn allow_phones(ui: &App, allowed: bool) {
+        with_state(|s| {
+            s.settings.send_to_phones = allowed;
+            let _ = s.settings.save();
+            ui.set_send_phones_allowed(allowed);
+            if let Some(v) = &mut s.view {
+                v.send.set_allowed(ui, allowed);
+            }
+        });
+    }
+    ui.on_send_allow({
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            allow_phones(&ui, true);
+            on_view(&ui, |v, ui| v.send.show_qr(ui));
+        }
+    });
+    ui.on_toggle_send_phones({
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            allow_phones(&ui, !ui.get_send_phones_allowed());
+        }
+    });
+    on!(on_send_open_folder, |v, _ui| if let Some(folder) = v.send.folder() {
+        std::thread::spawn(move || { let _ = open::that_detached(folder); });
+    });
+    ui.on_send_to_folder({
+        let ui = ui.as_weak();
+        move || pick(ui.clone(), Pick::Folder, |ui, path| on_view(&ui, |v, ui| v.send.copy_into(ui, path)))
+    });
     // A picture dropped anywhere on the window is searched for.
     ui.window().on_winit_window_event({
         let ui = ui.as_weak();
@@ -345,6 +389,7 @@ fn show_settings(ui: &App, settings: &Settings) {
     ui.set_index_folder(settings.index_dir.display().to_string().into());
     ui.set_space_warning(space_warning(&settings.index_dir).unwrap_or_default().into());
     ui.set_motion(settings.motion);
+    ui.set_send_phones_allowed(settings.send_to_phones);
 }
 
 fn lock(ui: &App) {
@@ -383,7 +428,9 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                     let store: Arc<FaceStore> = Arc::default();
                     let levels = lib.levels().unwrap_or(Levels::DEFAULT);
                     let desk = FaceDesk::start(file.clone(), password.clone(), store.clone(), helper(false), levels);
-                    let view = View::new(&ui, lib, cache, searcher, desk, levels, ai_ready);
+                    let allowed = with_state(|s| s.settings.send_to_phones);
+                    let send = send_page::SendPage::new(mf_app::send_desk::SendDesk::start(file.clone(), password.clone()), allowed);
+                    let view = View::new(&ui, lib, cache, searcher, desk, send, levels, ai_ready);
                     with_state(|s| {
                         s.worker = Some(Worker::start_with(file, password, store, helper(true)));
                         s.view = Some(view);
@@ -441,6 +488,7 @@ fn pick(ui: slint::Weak<App>, what: Pick, then: fn(App, PathBuf)) {
 /// Open (or Create, with the same twice). MF_SCRIPT then runs steps separated by ";":
 /// add:FOLDER, wait-idle, wait-scan, sleep:MS, open-row:N, open-tile:N, scroll:PIXELS,
 /// panel:NAME, back, faces:on, photo:FILE, wait-faces, pick-face:N, slide:0..1, wait-answers,
+/// send, choose-files, no-clean, send-to:FOLDER, wait-send,
 /// the steps of the People pages below, snap:FILE.png and quit.
 fn dev_actions(ui: &App) {
     let try_password = std::env::var("MF_TRY_PASSWORD").ok();
@@ -572,6 +620,37 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                 }
             }
             "matched-person" => ui.invoke_open_matched_person(),
+            "send" => {
+                measure::asked("Send panel");
+                ui.invoke_send_open();
+            }
+            "choose-files" => ui.invoke_group_toggle_choosing(),
+            "send-to" => with_state(|s| {
+                if let Some(v) = &mut s.view {
+                    v.send.copy_into(&ui, PathBuf::from(arg));
+                }
+            }),
+            "no-clean" => ui.set_send_clean(false),
+            "show-qr" => ui.invoke_send_show_qr(),
+            "allow" => ui.invoke_send_allow(),
+            "help" => ui.set_send_help_open(true),
+            "wait-qr" => {
+                if ui.get_send_state() == "starting" {
+                    next = at;
+                }
+            }
+            "stop-phone" => ui.invoke_send_stop_phone(),
+            // For measuring a phone's download with another program. The key is never written.
+            "link-file" => with_state(|s| {
+                if let Some(v) = &s.view {
+                    let _ = std::fs::write(arg, &v.send.link_without_key);
+                }
+            }),
+            "wait-send" => {
+                if ui.get_send_counting() || ui.get_send_state() == "copying" {
+                    next = at;
+                }
+            }
             "slide" => {
                 ui.set_faces_slider(number);
                 ui.invoke_faces_slid();

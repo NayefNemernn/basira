@@ -15,6 +15,7 @@ export component PhotoPage inherits Rectangle {
     in property <length> fh;
     callback back();
     callback step(int);
+    callback send();
 
     background: Theme.black;
     private property <length> aside: min(380px, root.width * 0.34);
@@ -42,6 +43,8 @@ export component PhotoPage inherits Rectangle {
             }
             Rectangle { height: 18px; }
             Text { text: root.name; color: Theme.text; font-size: 22px; font-weight: 500; wrap: word-wrap; }
+            Rectangle { height: 8px; }
+            HorizontalLayout { alignment: start; Outlined { text: Words.send; clicked => { root.send(); } } }
             Rectangle { height: 12px; }
             for fact in root.facts: VerticalLayout {
                 padding-bottom: 10px;

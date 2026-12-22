@@ -3,6 +3,8 @@
 use crate::{App, Fact, PosterItem, RowItem, TileItem, YearMark};
 use crate::faces_page::Faces;
 use crate::people_page::People;
+use crate::send_page::SendPage;
+use mf_core::chosen::What;
 use mf_app::face_desk::FaceDesk;
 use mf_app::faces_view::{corners, lit_months};
 use mf_app::preview_cache::PreviewCache;
@@ -16,7 +18,7 @@ use mf_core::library::{DateSource, FileRow, Kind, Library, State};
 use mf_core::rows::{library_rows, month_counts, month_name, month_of, row_files, rows_before_month, ClosedRow};
 use mf_core::worker::{Progress, Step};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 // The same sizes as Sizes in library.slint.
@@ -165,6 +167,9 @@ struct Group {
     scroll: f64,
     /// The page the group was opened from.
     from: SharedString,
+    /// "Choose files" is open, and the keys of the files ticked.
+    choosing: bool,
+    chosen: HashSet<i64>,
 }
 
 pub struct View {
@@ -173,6 +178,7 @@ pub struct View {
     pub(crate) desk: Rc<FaceDesk>,
     pub(crate) faces: Faces,
     pub(crate) people: People,
+    pub(crate) send: SendPage,
     rows: HashMap<usize, Vec<ClosedRow>>,
     row_count: usize,
     scroll: f64,
@@ -217,7 +223,8 @@ fn kind_filter(i: i32) -> KindFilter {
 }
 
 impl View {
-    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher, desk: FaceDesk, levels: Levels, ai_ready: bool) -> View {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(ui: &App, lib: Library, cache: PreviewCache, searcher: Searcher, desk: FaceDesk, send: SendPage, levels: Levels, ai_ready: bool) -> View {
         let faces_on = lib.faces_on().unwrap_or(false);
         let faces_answered = lib.faces_answered().unwrap_or(true);
         ui.set_faces_on(faces_on);
@@ -244,6 +251,7 @@ impl View {
             desk,
             faces,
             people,
+            send,
             faces_on,
             faces_answered,
             ai_ready,
@@ -422,13 +430,23 @@ impl View {
         let from = ui.get_page();
         ui.set_group_back(match from.as_str() { "library" => "Library", "person" => "Back", _ => "Back to results" }.into());
         let count = matches.as_ref().map_or(total(&row) as usize, Vec::len);
-        self.group = Some(Group { count, row, files: HashMap::new(), matches, scroll: 0.0, from });
+        self.group = Some(Group { count, row, files: HashMap::new(), matches, scroll: 0.0, from, choosing: false, chosen: HashSet::new() });
+        ui.set_group_choosing(false);
+        ui.set_group_chosen(0);
         ui.set_page("group".into());
         self.draw(ui);
     }
 
     pub fn open_tile(&mut self, ui: &App, i: usize) {
         let Some(file) = self.file(i) else { return };
+        if let Some(g) = self.group.as_mut().filter(|g| g.choosing) {
+            if !g.chosen.remove(&file.key) {
+                g.chosen.insert(file.key);
+            }
+            ui.set_group_chosen(g.chosen.len() as i32);
+            self.draw(ui);
+            return;
+        }
         if file.kind == Kind::Photo && file.state != State::Offline {
             self.photo = Some(i);
             ui.set_page("photo".into());
@@ -519,6 +537,7 @@ impl View {
                 }
             }
         }
+        self.send.tick(ui);
         let answers = self.desk.answers();
         // Both must see them.
         if self.faces.tick(ui, &answers) | self.people.tick(ui, &answers) {
@@ -796,6 +815,7 @@ impl View {
                 note: note(&f).into(),
                 dim: f.state == State::Offline,
                 marked: mark.is_some(),
+                chosen: self.group.as_ref().is_some_and(|g| g.chosen.contains(&f.key)),
                 fx,
                 fy,
                 fw,
@@ -803,6 +823,47 @@ impl View {
             });
         }
         update(&self.tile_model, items);
+    }
+
+    /// "Choose files" on the group page, on or off.
+    pub fn toggle_choosing(&mut self, ui: &App) {
+        if let Some(g) = &mut self.group {
+            g.choosing = !g.choosing;
+            g.chosen.clear();
+            ui.set_group_choosing(g.choosing);
+            ui.set_group_chosen(0);
+        }
+        self.draw(ui);
+    }
+
+    /// What the Send button of the page on the screen sends.
+    pub fn send_what(&mut self, ui: &App) -> Option<What> {
+        match ui.get_page().as_str() {
+            "group" => {
+                let g = self.group.as_ref()?;
+                if g.choosing {
+                    return (!g.chosen.is_empty()).then(|| What::Files(g.chosen.iter().copied().collect()));
+                }
+                Some(match &g.matches {
+                    Some(m) => What::Files(m.iter().map(|f| f.0.key).collect()),
+                    None => What::Event(g.row.clone()),
+                })
+            }
+            "photo" => Some(What::Files(vec![self.photo.and_then(|i| self.file(i))?.key])),
+            "search" => {
+                let (req, _) = self.found.as_ref()?;
+                Some(What::Search { text: req.text.clone(), kind: req.kind })
+            }
+            "faces" => Some(What::Files(self.faces.shown_files())),
+            "person" => self.people.send_what(),
+            _ => None,
+        }
+    }
+
+    pub fn open_send(&mut self, ui: &App) {
+        if let Some(what) = self.send_what(ui) {
+            self.send.open(ui, what);
+        }
     }
 
     fn draw_photo(&mut self, ui: &App, px: &dyn Fn(f32) -> u32) {

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+<title>Basira</title>
+<style nonce="{{NONCE}}">
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{background:#000;color:#fff;margin:0;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Tahoma,sans-serif;-webkit-text-size-adjust:100%}
+main{padding:20px 14px 40px;max-width:1100px;margin:0 auto}
+header{margin-bottom:18px}
+h1{font-size:28px;font-weight:500;margin:6px 0 4px}
+.sub{color:#b4b4b4;margin:2px 0;font-size:15px}
+.note{color:#9b9b9b;font-size:13px;margin:12px 0 0}
+.btn{background:#000;color:#e6e6e6;border:1px solid #9b9b9b;border-radius:0;font:inherit;font-weight:500;min-height:48px;padding:10px 22px;margin:12px 8px 0 0;cursor:pointer}
+.btn:active{background:#e6e6e6;color:#000}
+.btn:disabled{opacity:.6}
+.more{display:block;width:100%;margin-top:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:3px}
+.tile{position:relative;aspect-ratio:1;background:#161616;border:0;border-radius:0;padding:0;overflow:hidden;color:#fff;font:inherit;cursor:pointer;display:flex;flex-direction:column;justify-content:flex-end;align-items:flex-start;text-align:start}
+.tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .15s}
+.tile img.shown{opacity:1}
+.kind{font-size:17px;font-weight:500;padding:0 8px}
+.small{font-size:12px;color:#b4b4b4;padding:0 8px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.sheet{position:fixed;inset:0;background:#000;overflow:auto;padding:12px 14px 40px;z-index:2}
+.bar{display:flex;flex-wrap:wrap}
+.name{color:#e9e9e9;margin:14px 0 8px;word-break:break-word}
+.status{color:#b4b4b4}
+.large{display:block;max-width:100%;max-height:75vh;margin:0 auto;background:#111}
+.message{padding-top:30px}
+.message p{font-size:20px}
+</style>
+</head><body><main id="main"></main>
+<script nonce="{{NONCE}}">{{SCRIPT}}</script>
+</body></html>
