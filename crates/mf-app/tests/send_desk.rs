@@ -262,3 +262,52 @@ fn the_panel_hears_when_the_phone_connects() {
     names_on_phone(&showing(&answers).1);
     until(&d, id, |a| matches!(a, SendAnswer::State(s) if s.connected));
 }
+
+/// The status of one request for piece 0 of file 0, as the phone that said hello.
+fn first_piece_status(link: &str) -> u16 {
+    use std::io::{Read, Write};
+    let rest = link.split('#').next().unwrap().strip_prefix("http://").unwrap();
+    let (host, token) = rest.split_once('/').unwrap();
+    let ask = |p: &str, cookie: &str| {
+        let mut s = std::net::TcpStream::connect(host).unwrap();
+        s.write_all(format!("GET /{token}{p} HTTP/1.1\r\nCookie: s={cookie}\r\n\r\n").as_bytes()).unwrap();
+        let mut all = Vec::new();
+        s.read_to_end(&mut all).unwrap();
+        String::from_utf8_lossy(&all[..all.len().min(2000)]).into_owned()
+    };
+    let head = ask("/hello", "");
+    let cookie = head.split("s=").nth(1).unwrap().split(';').next().unwrap().to_string();
+    let answer = ask("/f/0/0", &cookie);
+    answer.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0)
+}
+
+#[test]
+fn a_file_changed_after_the_code_is_refused() {
+    let p = place(&[("film.mp4", b"first version")]);
+    let d = local_desk(&p);
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    let link = showing(&answers).1;
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(p.root.join("film.mp4"), b"second, longer version").unwrap();
+    assert_eq!(first_piece_status(&link), 410, "a changed file must not be sent as a mix");
+}
+
+#[test]
+fn counting_answers_while_a_copy_runs() {
+    let p = big_place();
+    let d = desk(&p);
+    let copy = d.ask(SendAsk::Folder { what: What::Folder { root: 1, rel: String::new() }, inside: p.out.clone(), clean: false });
+    until(&d, copy, |a| matches!(a, SendAnswer::Copying { done, .. } if *done >= 1));
+    let look = d.ask(SendAsk::Look(What::Files(vec![1])));
+    let start = Instant::now();
+    loop {
+        let answers = d.answers();
+        assert!(!answers.iter().any(|(n, a)| *n == copy && matches!(a, SendAnswer::Copied(_))), "the count waited for the copy to end");
+        if answers.iter().any(|(n, a)| *n == look && matches!(a, SendAnswer::Ready(_))) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    d.ask(SendAsk::Stop);
+}

@@ -190,3 +190,23 @@ fn library_of_plan_3_is_upgraded() {
     db.pragma_update(None, "key", PASSWORD).unwrap();
     assert_eq!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
 }
+
+#[test]
+fn a_name_of_the_longest_length_is_copied() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Archive");
+    std::fs::create_dir(&root).unwrap();
+    // 250 bytes before ".jpg": the safe name is 254 bytes, near every system's limit.
+    let long = format!("{}.jpg", "a".repeat(250));
+    std::fs::write(root.join(&long), b"x").unwrap();
+    let mut lib = Library::create(&d.path().join("lib.db"), PASSWORD).unwrap();
+    let id = lib.add_root(&root, None).unwrap();
+    list(&mut lib, id, &AtomicBool::new(false), &|_| {}).unwrap();
+    let mut c = resolve(&lib, &What::Folder { root: id, rel: String::new() }).unwrap();
+    c.title = "Long".into();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let done = copy_to_folder(&mut lib, &c, &out, false, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert_eq!((done.copied, done.failed), (1, 0));
+    assert!(done.folder.join(&long).is_file());
+}

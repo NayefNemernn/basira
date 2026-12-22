@@ -87,8 +87,9 @@ fn the_page_unlocks_what_rust_locked() {
 const fs = require("fs");
 global.window = global; global.navigator = {{ language: "en" }};
 global.location = {{ pathname: "/tok", hash: "#{key}" }};
-const main = {{ textContent: "" }};
-global.document = {{ getElementById: () => main, documentElement: {{}}, title: "" }};
+const stub = () => ({{ textContent: "", appendChild() {{}}, addEventListener() {{}} }});
+const main = stub();
+global.document = {{ getElementById: () => main, documentElement: {{}}, title: "", createElement: stub }};
 global.fetch = () => new Promise(() => {{}});
 eval(fs.readFileSync({cipher:?}, "utf8") + "\n" + fs.readFileSync({words:?}, "utf8") + "\n" + fs.readFileSync({page:?}, "utf8"));
 const hex = (b) => Buffer.from(b).toString("hex");
@@ -129,4 +130,48 @@ fn page_has_its_nonce_and_script() {
     let index = read("index.html");
     assert_eq!(index.matches("{{NONCE}}").count(), 2);
     assert_eq!(index.matches("{{SCRIPT}}").count(), 1);
+}
+
+/// A link preview or a camera's own browser may run the page by itself: the one-phone place
+/// is only taken when the user presses the button.
+#[test]
+fn opening_the_page_asks_nothing_until_a_tap() {
+    if std::process::Command::new("node").arg("--version").output().is_err() {
+        eprintln!("Node is not installed: skipped");
+        return;
+    }
+    let dir = tempfile_dir();
+    let harness = format!(
+        r##"
+const fs = require("fs");
+global.window = global; global.navigator = {{ language: "en" }};
+global.location = {{ pathname: "/tok", hash: "#{key}" }};
+const made = [];
+const element = () => {{ const e = {{ children: [], listeners: {{}}, appendChild(c) {{ this.children.push(c); return c; }},
+  addEventListener(k, f) {{ this.listeners[k] = f; }}, set textContent(t) {{ this._t = t; this.children = []; }}, get textContent() {{ return this._t; }} }};
+  made.push(e); return e; }};
+const main = element();
+global.document = {{ getElementById: () => main, documentElement: {{}}, title: "", createElement: element, body: element() }};
+let asked = [];
+global.fetch = (url) => {{ asked.push(url); return new Promise(() => {{}}); }};
+eval(fs.readFileSync({cipher:?}, "utf8") + "\n" + fs.readFileSync({words:?}, "utf8") + "\n" + fs.readFileSync({page:?}, "utf8"));
+setTimeout(() => {{
+  if (asked.length) {{ console.log("asked before a tap: " + asked.join(",")); process.exit(1); }}
+  const button = made.find((e) => e.listeners.click);
+  if (!button) {{ console.log("no button"); process.exit(1); }}
+  button.listeners.click();
+  if (!asked.some((u) => u.endsWith("/hello"))) {{ console.log("the tap asked nothing"); process.exit(1); }}
+  console.log("waits for a tap");
+  process.exit(0);
+}}, 50);
+"##,
+        key = Key::new().text(),
+        cipher = phone().join("noble-ciphers.js"),
+        words = phone().join("words.js"),
+        page = phone().join("page.js"),
+    );
+    std::fs::write(dir.join("tap.js"), harness).unwrap();
+    let out = std::process::Command::new("node").arg(dir.join("tap.js")).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && text.contains("waits for a tap"), "{text}");
 }

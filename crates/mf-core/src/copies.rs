@@ -153,6 +153,12 @@ fn make_folder(inside: &Path, title: &str) -> std::io::Result<PathBuf> {
     }
 }
 
+/// Where a copy is written before it gets its name. Short, so that a name of the longest
+/// length still fits; one file is copied at a time.
+fn part_of(to: &Path) -> PathBuf {
+    to.with_file_name(".basira-copy.part")
+}
+
 /// How one file's copy ended.
 enum One {
     Copied(u64),
@@ -163,9 +169,7 @@ enum One {
 /// Copies one file to `to` through `to.part`. Gives up if the original changes meanwhile;
 /// leaves no `.part` file behind in any case.
 fn copy_one(from: &Path, to: &Path, stop: &AtomicBool, done_bytes: &mut u64, progress: &mut dyn FnMut(u64)) -> One {
-    let mut part_name = to.file_name().unwrap_or_default().to_os_string();
-    part_name.push(".part");
-    let part = to.with_file_name(part_name);
+    let part = part_of(to);
     let result = (|| -> std::io::Result<One> {
         let mut src = std::fs::File::open(from)?;
         let before = src.metadata()?;
@@ -210,9 +214,7 @@ fn copy_one(from: &Path, to: &Path, stop: &AtomicBool, done_bytes: &mut u64, pro
 
 /// Writes cleaned bytes to `to` through `to.part`, with the original's modified time.
 fn write_one(from: &Path, data: &[u8], to: &Path, done_bytes: &mut u64) -> One {
-    let mut part_name = to.file_name().unwrap_or_default().to_os_string();
-    part_name.push(".part");
-    let part = to.with_file_name(part_name);
+    let part = part_of(to);
     let result = (|| -> std::io::Result<()> {
         let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
         dst.write_all(data)?;

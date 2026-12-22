@@ -110,6 +110,8 @@ struct Shared {
     cancel: AtomicBool,
     /// Ends the sending that is running.
     stop_phone: AtomicBool,
+    /// Copies running on their own threads.
+    copies: std::sync::atomic::AtomicUsize,
     /// The user allowed sending to phones.
     allowed: AtomicBool,
     /// Addresses to use instead of this computer's, for tests.
@@ -138,6 +140,7 @@ impl SendDesk {
             wake: Condvar::new(),
             cancel: AtomicBool::new(false),
             stop_phone: AtomicBool::new(false),
+            copies: Default::default(),
             allowed: AtomicBool::new(false),
             addresses: Mutex::new(None),
             ended: Arc::default(),
@@ -162,6 +165,10 @@ impl SendDesk {
             // Lock or closing: the port closes here.
             drop(desk);
             drop(lib);
+            // A copy stops after the piece it is writing.
+            while inner.copies.load(Ordering::Relaxed) > 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             inner.ended.store(true, Ordering::Relaxed);
         });
         SendDesk { shared }
@@ -302,8 +309,17 @@ enum Way {
     Smaller,
 }
 
+/// A file's size and modified time when the code was made.
+type Pin = (u64, Option<std::time::SystemTime>);
+
+fn pin(meta: &std::fs::Metadata) -> Pin {
+    (meta.len(), meta.modified().ok())
+}
+
 struct Phone {
-    files: Vec<(FileRow, PathBuf, Way, Item)>,
+    /// A file that changed after the code was made is refused, so the phone never gets pieces
+    /// of two versions, and no piece is ever locked twice with other bytes.
+    files: Vec<(FileRow, PathBuf, Way, Item, Pin)>,
     lib: Mutex<Option<Library>>,
     /// The last file made in memory, since each piece is asked for on its own.
     made: Mutex<Option<(usize, Arc<Vec<u8>>)>>,
@@ -326,11 +342,18 @@ impl Source for Phone {
         self.lib.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.preview(key).ok().flatten()
     }
     fn open(&self, i: usize) -> std::io::Result<(Box<dyn ReadSeek>, u64)> {
-        let (row, path, way, _) = self.files.get(i).ok_or(std::io::ErrorKind::NotFound)?;
+        let (row, path, way, _, pinned) = self.files.get(i).ok_or(std::io::ErrorKind::NotFound)?;
+        let changed = || std::io::Error::other("the file changed");
         if *way == Way::AsItIs {
             let f = std::fs::File::open(path)?;
-            let len = f.metadata()?.len();
+            if pin(&f.metadata()?) != *pinned {
+                return Err(changed());
+            }
+            let len = pinned.0;
             return Ok((Box::new(f), len));
+        }
+        if pin(&std::fs::metadata(path)?) != *pinned {
+            return Err(changed());
         }
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
         let bytes = match &*made {
@@ -401,7 +424,8 @@ fn start_phone(shared: &Shared, lib: &Library, desk: &mut Desk, what: &What, sma
             _ => ItemKind::Other,
         };
         let item = Item { name: phone_name(&row, way), bytes: row.size, kind };
-        files.push((row, path, way, item));
+        let Ok(meta) = std::fs::metadata(&path) else { continue };
+        files.push((row, path, way, item, pin(&meta)));
     }
     if files.len() > MOST_FILES {
         return Err("More than 2,000 files cannot go by QR code. Use Save to a folder.".into());
@@ -440,7 +464,29 @@ fn look(lib: &Library, what: &What) -> rusqlite::Result<Summary> {
     Ok(s)
 }
 
-fn work(shared: &Shared, lib: &mut Library, desk: &mut Desk, n: u64, ask: SendAsk) {
+fn copy(shared: &Shared, lib: &mut Library, n: u64, what: &What, inside: &std::path::Path, clean: bool) {
+    let chosen = match resolve(lib, what) {
+        Ok(c) => c,
+        Err(e) => return shared.say(n, SendAnswer::Failed(e.to_string())),
+    };
+    let all = chosen.files.len();
+    shared.say(n, SendAnswer::Copying { done: 0, all });
+    let mut told = Instant::now();
+    let mut last = 0;
+    let result = copy_to_folder(lib, &chosen, inside, clean, &shared.cancel, &mut |done, _| {
+        if done != last && (told.elapsed() >= PROGRESS_EVERY || done == all) {
+            told = Instant::now();
+            last = done;
+            shared.say(n, SendAnswer::Copying { done, all });
+        }
+    });
+    match result {
+        Ok(done) => shared.say(n, SendAnswer::Copied(done)),
+        Err(e) => shared.say(n, SendAnswer::Failed(e.to_string())),
+    }
+}
+
+fn work(shared: &Arc<Shared>, lib: &mut Library, desk: &mut Desk, n: u64, ask: SendAsk) {
     match ask {
         SendAsk::Phone { what, smaller, clean, address } => match start_phone(shared, lib, desk, &what, smaller, clean, address) {
             Ok(showing) => {
@@ -456,26 +502,19 @@ fn work(shared: &Shared, lib: &mut Library, desk: &mut Desk, n: u64, ask: SendAs
             Err(e) => shared.say(n, SendAnswer::Failed(e.to_string())),
         },
         SendAsk::Folder { what, inside, clean } => {
+            // A copy can take an hour: it gets its own thread and library connection, so
+            // counting and phones never wait for it.
             shared.cancel.store(false, Ordering::Relaxed);
-            let chosen = match resolve(lib, &what) {
-                Ok(c) => c,
-                Err(e) => return shared.say(n, SendAnswer::Failed(e.to_string())),
-            };
-            let all = chosen.files.len();
-            shared.say(n, SendAnswer::Copying { done: 0, all });
-            let mut told = Instant::now();
-            let mut last = 0;
-            let result = copy_to_folder(lib, &chosen, &inside, clean, &shared.cancel, &mut |done, _| {
-                if done != last && (told.elapsed() >= PROGRESS_EVERY || done == all) {
-                    told = Instant::now();
-                    last = done;
-                    shared.say(n, SendAnswer::Copying { done, all });
+            shared.copies.fetch_add(1, Ordering::Relaxed);
+            let (shared, lib_path, password) = (shared.clone(), desk.lib_path.clone(), desk.password.clone());
+            std::thread::spawn(move || {
+                mf_core::background::lower_this_thread();
+                match Library::open(&lib_path, &password) {
+                    Ok(mut lib) => copy(&shared, &mut lib, n, &what, &inside, clean),
+                    Err(e) => shared.say(n, SendAnswer::Failed(e.to_string())),
                 }
+                shared.copies.fetch_sub(1, Ordering::Relaxed);
             });
-            match result {
-                Ok(done) => shared.say(n, SendAnswer::Copied(done)),
-                Err(e) => shared.say(n, SendAnswer::Failed(e.to_string())),
-            }
         }
         SendAsk::Stop => {}
     }

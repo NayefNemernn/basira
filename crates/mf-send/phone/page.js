@@ -91,8 +91,10 @@
         if (progress) progress(Math.min(99, Math.floor(100 * got / Math.max(1, files[i].b))));
         return last ? new Blob(parts, { type: typeOf(files[i].n) }) : piece(p + 1, 0);
       }, function (f) {
-        if (f instanceof Failure && f.kind === "lost" && tries < 3) {
-          return new Promise(function (ok) { setTimeout(ok, 1500); }).then(function () { return piece(p, tries + 1); });
+        // After the screen was locked, Wi-Fi can take a while to come back: keep trying for
+        // about a minute while the time lasts.
+        if (f instanceof Failure && f.kind === "lost" && tries < 20 && Date.now() < endsAt) {
+          return new Promise(function (ok) { setTimeout(ok, 3000); }).then(function () { return piece(p, tries + 1); });
         }
         throw f;
       });
@@ -166,30 +168,50 @@
     var end = new Uint8Array([].concat(u32(0x06054b50), u16(0), u16(0), u16(entries.length), u16(entries.length), u32(size), u32(offset), u16(0)));
     return new Blob(parts.concat(central, [end]), { type: "application/zip" });
   }
+  // "Save all": one ZIP for each 400 MB, so a phone's memory is never overrun and no ZIP needs
+  // more than 4 GB. Files already fetched are kept when the connection fails, and a second tap
+  // goes on from there.
+  var ZIP_BYTES = 400 * 1000 * 1000, saveAt = 0, failedAll = 0, zipNumber = 0;
   function saveAll(btn) {
     var wanted = files.map(function (f, i) { return i; }).filter(function (i) { return files[i].b <= TOO_LARGE; });
-    var entries = [], used = {}, done = 0;
+    var entries = [], used = {}, size = 0;
     btn.disabled = true;
-    function next(k) {
-      if (k >= wanted.length) {
+    function flush() {
+      if (!entries.length) return;
+      zipNumber++;
+      saveBlob(zip(entries), zipNumber === 1 && saveAt >= wanted.length && size === 0 ? "Basira.zip" : "Basira " + zipNumber + ".zip");
+      entries = []; used = {}; size = 0;
+    }
+    function next() {
+      if (saveAt >= wanted.length) {
+        flush();
         btn.disabled = false;
-        btn.textContent = W.saveAll;
-        if (entries.length) saveBlob(zip(entries), "Basira.zip");
+        btn.textContent = failedAll ? W.notFetched(failedAll) : W.saveAll;
         return;
       }
-      var i = wanted[k];
-      btn.textContent = W.saving(done + 1, wanted.length);
+      var i = wanted[saveAt];
+      btn.textContent = W.saving(saveAt + 1, wanted.length);
       whole(i).then(function (blob) {
         return blob.arrayBuffer().then(function (b) {
+          var bytes = new Uint8Array(b);
           var name = files[i].n, n = 2;
           while (used[name.toLowerCase()]) { var dot = files[i].n.lastIndexOf("."); name = dot > 0 ? files[i].n.slice(0, dot) + " (" + n + ")" + files[i].n.slice(dot) : files[i].n + " (" + n + ")"; n++; }
           used[name.toLowerCase()] = true;
-          entries.push({ name: name, blob: blob, size: blob.size, crc: (crc32(new Uint8Array(b)) ^ 0xFFFFFFFF) >>> 0 });
+          if (size + bytes.length > ZIP_BYTES) flush();
+          entries.push({ name: name, blob: new Blob([bytes]), size: bytes.length, crc: (crc32(bytes) ^ 0xFFFFFFFF) >>> 0 });
+          size += bytes.length;
         });
-      }, function (e) { if (!(e instanceof Failure && e.kind === "gone")) throw e; })
-        .then(function () { done++; next(k + 1); }, function (e) { btn.disabled = false; btn.textContent = W.saveAll; explain(e); });
+      }, function (e) { if (e instanceof Failure && (e.kind === "gone" || e.kind === "damaged")) { failedAll++; return; } throw e; })
+        .then(function () { saveAt++; next(); }, function (e) {
+          // What was fetched is saved; the next tap goes on from the file that failed.
+          flush();
+          btn.disabled = false;
+          btn.textContent = W.saveRest;
+          if (e instanceof Failure && (e.kind === "other" || e.kind === "over")) explain(e);
+        });
     }
-    next(0);
+    if (saveAt >= wanted.length) { saveAt = 0; failedAll = 0; zipNumber = 0; }
+    next();
   }
 
   // Previews come four at a time.
@@ -262,14 +284,22 @@
     tick();
   }
 
+  // Nothing is asked until the user taps: a link preview or a camera's own browser that runs
+  // the page by itself must not take the one-phone place.
+  function begin() {
+    main.textContent = W.opening;
+    get("/hello")
+      .then(function () { return get("/list"); })
+      .then(function (body) {
+        var text = new TextDecoder().decode(unlock(LIST, 0, 0, true, body));
+        show(JSON.parse(text));
+      })
+      .catch(explain);
+  }
   document.title = W.title;
   if (!key) return say(W.noKey, false);
-  main.textContent = W.opening;
-  get("/hello")
-    .then(function () { return get("/list"); })
-    .then(function (body) {
-      var text = new TextDecoder().decode(unlock(LIST, 0, 0, true, body));
-      show(JSON.parse(text));
-    })
-    .catch(explain);
+  var welcome = el("div", "message");
+  welcome.appendChild(el("h1", "", W.title));
+  welcome.appendChild(button(W.showFiles, begin));
+  main.appendChild(welcome);
 })();
