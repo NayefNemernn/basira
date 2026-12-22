@@ -9,6 +9,7 @@ import { BottomBar, YearMark } from "scanline.slint";
 import { SearchPage } from "search.slint";
 import { PeoplePage, PersonPage, Question, PosterItem, FaceTile } from "people.slint";
 import { FacesPage, HeadItem, FaceMark } from "faces.slint";
+import { SendPanel } from "send.slint";
 
 export { Words, Sizes, RowItem, TileItem, Fact, YearMark, HeadItem, FaceMark, PosterItem, FaceTile }
 
@@ -63,6 +64,29 @@ export component App inherits Window {
     in property <string> group-sub;
     in property <[TileItem]> tiles;
     in property <string> group-back;
+    in property <bool> group-choosing;
+    in property <int> group-chosen;
+    callback group-toggle-choosing();
+    // Send panel
+    in property <string> send-title;
+    in property <string> send-state: "look";
+    in property <bool> send-counting;
+    in property <bool> send-can-send;
+    in property <[string]> send-lines;
+    in property <string> send-folder-offer;
+    in-out property <bool> send-clean: true;
+    in-out property <bool> send-smaller;
+    in property <bool> send-show-copies;
+    in property <string> send-progress;
+    in property <string> send-result;
+    in property <[string]> send-result-lines;
+    callback send-open();
+    callback send-whole-folder();
+    callback send-to-folder();
+    callback send-stop();
+    callback send-open-folder();
+    callback send-changed();
+    callback send-closed();
     // Photo page
     in property <image> photo;
     in property <string> photo-name;
@@ -254,6 +278,8 @@ export component App inherits Window {
                 open-row(i) => { root.open-row(i); }
                 kind-chosen(i) => { root.kind-chosen(i); }
                 folder-first(i) => { root.folder-first(i); }
+                can-send: root.search-header != "";
+                send => { root.send-open(); }
             }
             if root.page == "people": PeoplePage {
                 posters: root.posters;
@@ -292,6 +318,7 @@ export component App inherits Window {
                 new-person => { root.person-new(); }
                 all-correct => { root.person-all-correct(); }
                 open-row(i) => { root.open-row(i); }
+                send => { root.send-open(); }
             }
             if root.page == "faces": FacesPage {
                 choosing: root.faces-choosing;
@@ -312,12 +339,17 @@ export component App inherits Window {
                 slid => { root.faces-slid(); }
                 open-person => { root.open-matched-person(); }
                 another => { root.choose-photo(); }
+                send => { root.send-open(); }
             }
             if root.page == "group": GroupPage {
                 title: root.group-title;
                 sub: root.group-sub;
                 back-text: root.group-back;
                 tiles: root.tiles;
+                choosing: root.group-choosing;
+                chosen: root.group-chosen;
+                send => { root.send-open(); }
+                toggle-choosing => { root.group-toggle-choosing(); }
                 scrolled(d) => { root.scrolled(d); }
                 open-tile(i) => { root.open-tile(i); }
                 back => { root.back(); }
@@ -369,6 +401,7 @@ export component App inherits Window {
             fh: root.photo-fh;
             back => { root.back(); }
             step(d) => { root.step(d); }
+            send => { root.send-open(); }
             init => { self.focus(); }
         }
 
@@ -392,6 +425,30 @@ export component App inherits Window {
             }
         }
 
+        if root.panel == "send": SidePanel {
+            width: min(420px, parent.width);
+            x: parent.width - self.width;
+            title: root.send-title;
+            close => { root.panel = ""; root.send-closed(); }
+            Flickable { content-height: send-panel.preferred-height; send-panel := SendPanel {
+                state: root.send-state;
+                counting: root.send-counting;
+                can-send: root.send-can-send;
+                lines: root.send-lines;
+                folder-offer: root.send-folder-offer;
+                clean <=> root.send-clean;
+                smaller <=> root.send-smaller;
+                show-copies: root.send-show-copies;
+                progress: root.send-progress;
+                result: root.send-result;
+                result-lines: root.send-result-lines;
+                whole-folder => { root.send-whole-folder(); }
+                to-folder => { root.send-to-folder(); }
+                stop => { root.send-stop(); }
+                open-folder => { root.send-open-folder(); }
+                changed => { root.send-changed(); }
+            } }
+        }
         if root.panel == "about": SidePanel {
             width: min(420px, parent.width);
             x: parent.width - self.width;

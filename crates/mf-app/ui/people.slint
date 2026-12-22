@@ -86,6 +86,7 @@ export component PersonPage inherits Rectangle {
     callback new-person();
     callback all-correct();
     callback open-row(int);
+    callback send();
 
     clip: true;
     private property <length> strip-x: root.width < 820px ? 16px : 332px;
@@ -128,6 +129,7 @@ export component PersonPage inherits Rectangle {
             if !root.selecting && root.can-confirm: Outlined { text: Words.all-correct; clicked => { root.all-correct(); } }
             if root.selecting && root.chosen > 0: Outlined { text: Words.not-this-person; clicked => { root.not-this(); } }
             if root.selecting && root.chosen > 0: Outlined { text: Words.make-new-person; clicked => { root.new-person(); } }
+            if !root.selecting || root.chosen > 0: Outlined { text: root.selecting ? Words.send + " " + root.chosen : Words.send; clicked => { root.send(); } }
         }
     }
     for head in root.heads: Head { y: head.y; head: head; }

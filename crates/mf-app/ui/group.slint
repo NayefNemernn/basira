@@ -1,4 +1,4 @@
-import { Theme, Link, Corners } from "theme.slint";
+import { Theme, Link, Corners, Outlined } from "theme.slint";
 import { Words } from "text.slint";
 
 export struct TileItem {
@@ -6,6 +6,8 @@ export struct TileItem {
     picture: image, is-photo: bool, kind: string, name: string, info: string, note: string, dim: bool,
     // Corner marks around the matched face.
     marked: bool, fx: length, fy: length, fw: length, fh: length,
+    // Ticked under "Choose files".
+    chosen: bool,
 }
 
 export component GroupPage inherits Rectangle {
@@ -16,11 +18,21 @@ export component GroupPage inherits Rectangle {
     callback scrolled(length);
     callback open-tile(int);
     callback back();
+    in property <bool> choosing;
+    in property <int> chosen;
+    callback send();
+    callback toggle-choosing();
 
     clip: true;
     Link { x: Theme.edge; y: 14px; text: root.back-text; clicked => { root.back(); } }
     Text { x: Theme.edge; y: 52px; width: parent.width - 2 * Theme.edge; text: root.title; color: Theme.text; font-size: 34px; font-weight: 500; overflow: elide; }
     Text { x: Theme.edge; y: 100px; text: root.sub; color: Theme.soft; font-size: 15px; }
+    HorizontalLayout {
+        x: parent.width - Theme.edge - self.width; y: 8px; height: 40px; width: self.preferred-width;
+        spacing: 12px;
+        Outlined { text: root.choosing ? Words.cancel : Words.choose-files; clicked => { root.toggle-choosing(); } }
+        Outlined { text: root.choosing && root.chosen > 0 ? Words.send + " " + root.chosen : Words.send; enabled: !root.choosing || root.chosen > 0; clicked => { root.send(); } }
+    }
 
     grid := Rectangle {
         x: Theme.edge; y: 136px; width: parent.width - 2 * Theme.edge; height: parent.height - 136px;
@@ -42,6 +54,7 @@ export component GroupPage inherits Rectangle {
                 Text { text: tile.name; color: Theme.soft; font-size: 13px; overflow: elide; }
             }
             if tile.marked: Corners { x: tile.fx; y: tile.fy; width: tile.fw; height: tile.fh; }
+            if tile.chosen: Rectangle { border-width: 3px; border-color: #ffffff; }
             if tile.note != "": Text { x: 10px; y: 8px; text: tile.note; color: Theme.text; font-size: 13px; }
             if hover.has-hover: Rectangle {
                 y: parent.height - 58px; height: 58px;

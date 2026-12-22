@@ -1,0 +1,72 @@
+import { Theme, Link, Outlined } from "theme.slint";
+import { Words } from "text.slint";
+
+// A choice that is on or off, drawn as a small square.
+component Tick inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> round: false;
+    callback toggled;
+    min-height: label.preferred-height + 8px;
+    Rectangle {
+        x: 0px; y: 4px; width: 16px; height: 16px;
+        border-width: 1px; border-color: touch.has-hover ? #ffffff : #9b9b9b;
+        border-radius: root.round ? 8px : 0px;
+        if root.on: Rectangle { width: 8px; height: 8px; background: #ffffff; border-radius: root.round ? 4px : 0px; }
+    }
+    label := Text { x: 28px; width: parent.width - 28px; text: root.text; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+    touch := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.toggled(); } }
+}
+
+// The Send panel: what will go, how, and where. "look", "copying", "copied" or "failed".
+export component SendPanel inherits VerticalLayout {
+    in property <string> state;
+    in property <bool> counting;
+    in property <bool> can-send;
+    in property <[string]> lines;
+    in property <string> folder-offer;
+    in-out property <bool> clean;
+    in-out property <bool> smaller;
+    in property <bool> show-copies;
+    in property <string> progress;
+    in property <string> result;
+    in property <[string]> result-lines;
+    callback whole-folder();
+    callback to-folder();
+    callback stop();
+    callback open-folder();
+    callback changed();
+
+    alignment: start;
+    spacing: 10px;
+    if root.counting: Text { text: Words.counting; color: Theme.soft; font-size: 14px; }
+    for line in root.lines: Text { text: line; color: Theme.soft; font-size: 14px; wrap: word-wrap; }
+    if root.folder-offer != "" && root.state == "look": HorizontalLayout { alignment: start; Link { text: root.folder-offer; clicked => { root.whole-folder(); } } }
+    if root.state == "look" && root.can-send: VerticalLayout {
+        spacing: 10px;
+        Rectangle { height: 6px; }
+        if root.show-copies: Text { text: Words.copies; color: Theme.dim; font-size: 13px; }
+        if root.show-copies: HorizontalLayout {
+            spacing: 18px;
+            Tick { text: Words.smaller-faster; on: root.smaller; round: true; toggled => { root.smaller = true; root.changed(); } }
+            Tick { text: Words.full-quality; on: !root.smaller; round: true; toggled => { root.smaller = false; root.changed(); } }
+        }
+        Text { text: Words.location; color: Theme.dim; font-size: 13px; }
+        Tick { text: Words.remove-place; on: root.clean; toggled => { root.clean = !root.clean; root.changed(); } }
+        Rectangle { height: 10px; }
+        HorizontalLayout { alignment: start; spacing: 12px; Outlined { text: Words.save-to-folder; clicked => { root.to-folder(); } } }
+        Text { text: Words.folder-not-locked; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+    }
+    if root.state == "look" && !root.can-send && !root.counting: Text { text: Words.nothing-to-send; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+    if root.state == "copying": VerticalLayout {
+        spacing: 12px;
+        Text { text: root.progress; color: Theme.text; font-size: 15px; }
+        HorizontalLayout { alignment: start; Outlined { text: Words.stop; clicked => { root.stop(); } } }
+    }
+    if root.state == "copied" || root.state == "failed": VerticalLayout {
+        spacing: 10px;
+        Text { text: root.result; color: Theme.text; font-size: 15px; wrap: word-wrap; }
+        for line in root.result-lines: Text { text: line; color: Theme.soft; font-size: 14px; wrap: word-wrap; }
+        if root.state == "copied": HorizontalLayout { alignment: start; Outlined { text: Words.open-folder; clicked => { root.open-folder(); } } }
+    }
+}

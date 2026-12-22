@@ -145,6 +145,18 @@ impl People {
     }
 
     /// Orders for the scan since the last call.
+    /// What Send sends on a person's page: the chosen photos while "Choose photos" is open,
+    /// else every file the person is in.
+    pub fn send_what(&self) -> Option<mf_core::chosen::What> {
+        let o = self.open.as_ref()?;
+        if o.selecting {
+            let page = o.page.as_ref()?;
+            let keys: Vec<i64> = o.chosen.iter().filter_map(|i| Some(page.files.get(*i)?.file.key)).collect();
+            return (!keys.is_empty()).then_some(mf_core::chosen::What::Files(keys));
+        }
+        Some(mf_core::chosen::What::Person(o.id))
+    }
+
     pub fn take_orders(&mut self) -> Vec<Order> {
         std::mem::take(&mut self.orders)
     }
