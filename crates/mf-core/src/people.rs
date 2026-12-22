@@ -1,6 +1,7 @@
 //! Faces found in photos and the people they belong to, inside the encrypted library.
 
 use crate::faces::DIM;
+use crate::grouping::Levels;
 use crate::helper::FoundFace;
 use crate::library::{file_row, kind_code, state_code, FileRow, Kind, Library, State, ROW_COLUMNS};
 use rusqlite::{params, OptionalExtension, Result, Row, Transaction};
@@ -33,6 +34,8 @@ const MATCHER: &str = "matcher";
 /// Photos whose faces wait for new fingerprints.
 pub(crate) const PRINT_AGAIN: &str = "print again";
 const REGROUP: &str = "regroup after new prints";
+const STRONG: &str = "strong level";
+const POSSIBLE: &str = "possible level";
 /// A face found again shares at least this much of its box with the one saved before.
 const SAME_FACE_AGAIN: f32 = 0.5;
 
@@ -280,11 +283,39 @@ impl Library {
         tx.execute("UPDATE faces SET cell = NULL", [])?;
         tx.execute("DELETE FROM face_cells", [])?;
         tx.execute("INSERT OR REPLACE INTO facts (name, value) VALUES (?, ?)", params![MATCHER, matcher])?;
+        // Levels tuned for the old fingerprints mean nothing for the new ones.
+        tx.execute("DELETE FROM facts WHERE name IN (?, ?)", [STRONG, POSSIBLE])?;
         if n > 0 {
             tx.execute("INSERT OR REPLACE INTO facts (name, value) VALUES (?, 1)", [REGROUP])?;
         }
         tx.commit()?;
         Ok(n)
+    }
+
+    /// The match levels tuned for this library, or the matcher's own.
+    pub fn levels(&self) -> Result<Levels> {
+        Ok(match (self.fact(STRONG)?, self.fact(POSSIBLE)?) {
+            (Some(s), Some(p)) => Levels { strong: s as f32 / 10_000.0, possible: p as f32 / 10_000.0 },
+            _ => Levels::DEFAULT,
+        })
+    }
+
+    pub fn set_levels(&mut self, levels: &Levels) -> Result<()> {
+        let tx = self.transaction()?;
+        for (name, level) in [(STRONG, levels.strong), (POSSIBLE, levels.possible)] {
+            tx.execute("INSERT OR REPLACE INTO facts (name, value) VALUES (?, ?)", params![name, (level * 10_000.0).round() as i64])?;
+        }
+        tx.commit()
+    }
+
+    /// Faces the user has confirmed.
+    pub fn confirmed_count(&self) -> Result<u64> {
+        self.connection().query_row("SELECT count(*) FROM faces WHERE sure = 1", [], |r| r.get::<_, i64>(0)).map(|n| n as u64)
+    }
+
+    /// Whether any photo's faces wait for new fingerprints.
+    pub fn printing_any(&self) -> Result<bool> {
+        Ok(self.connection().query_row("SELECT 1 FROM face_checks WHERE fault = ? LIMIT 1", [PRINT_AGAIN], |_| Ok(())).optional()?.is_some())
     }
 
     /// Whether this photo's faces wait for new fingerprints.

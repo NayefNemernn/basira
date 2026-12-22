@@ -237,6 +237,10 @@ impl Desk {
             Ok(lib) => lib,
             Err(e) => return say(FaceAnswer::Failed(e.to_string())),
         };
+        // The scan tunes the levels as the user confirms people.
+        if let Ok(levels) = lib.levels() {
+            self.levels = levels;
+        }
         let done = match ask {
             FaceAsk::Photo(path) => {
                 photo(&self.store, &mut self.helper, &mut self.looked, lib, &self.levels, &path, say)

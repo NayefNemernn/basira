@@ -8,10 +8,11 @@ pub const DIM: usize = 128;
 
 /// The matcher that makes the fingerprints. A library whose faces were made by another one
 /// gives them new fingerprints, keeping who they are.
-pub const MATCHER: i64 = 1;
+pub const MATCHER: i64 = 2;
 
-/// SFace's published score above which two faces are the same person.
-pub const SAME_PERSON: f32 = 0.363;
+/// Below this, two faces are never taken for one person, whatever a library's own answers
+/// suggest. On public photos about 1 in 1,000 pairs of two people score higher.
+pub const SAME_PERSON: f32 = 0.30;
 
 /// Share of the groups a search reads: 1 in 16.
 const PROBE_SHARE: usize = 16;

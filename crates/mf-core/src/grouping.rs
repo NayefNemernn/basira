@@ -18,7 +18,10 @@ pub struct Levels {
 }
 
 impl Levels {
-    pub const DEFAULT: Levels = Levels { strong: 0.45, possible: crate::faces::SAME_PERSON };
+    /// For the matcher's 128 numbers. Measured on public photos, where 1 in 10,000 pairs of two
+    /// people scores 0.363 or more; set higher because photos of one unit look more alike.
+    /// Each library tunes them from its own confirmed people (`accuracy::tuned_levels`).
+    pub const DEFAULT: Levels = Levels { strong: 0.46, possible: 0.40 };
 }
 
 /// A known face near the one being placed.

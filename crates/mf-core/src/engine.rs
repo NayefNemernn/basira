@@ -13,7 +13,7 @@ const FACE_SIDE: usize = 112;
 
 /// The face finder and the matcher, in the AI folder.
 pub const DETECTOR_FILE: &str = "yunet.onnx";
-pub const MATCHER_FILE: &str = "sface.onnx";
+pub const MATCHER_FILE: &str = "edgeface.onnx";
 
 /// Below this the detector is guessing.
 const MIN_SCORE: f32 = 0.7;

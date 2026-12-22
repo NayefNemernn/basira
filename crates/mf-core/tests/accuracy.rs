@@ -49,9 +49,10 @@ fn levels_follow_the_rules() {
     assert!((s.levels.possible - 0.421).abs() < 1e-4, "{}", s.levels.possible);
     assert!((s.found_strong - 0.9).abs() < 1e-6 && (s.found_possible - 0.9).abs() < 1e-6);
     assert!((s.wrong_strong - 0.0001).abs() < 1e-7 && (s.wrong_possible - 0.001).abs() < 1e-7);
-    // Never below the level that OpenCV publishes for this face matcher.
+    // Never below the matcher's lowest level.
     let s = suggest(&Pairs { same, different: vec![0.1; 20_000] }).unwrap();
-    assert_eq!((s.levels.strong, s.levels.possible), (0.363, 0.363));
+    let floor = mf_core::faces::SAME_PERSON;
+    assert_eq!((s.levels.strong, s.levels.possible), (floor, floor));
 }
 #[test]
 fn bursts_are_not_counted() {
@@ -109,4 +110,24 @@ fn confirmed_faces_are_listed_with_their_place() {
     assert_eq!((all[0].taken_at, all[0].content, all[0].place), (0, Some(5), [0.1, 0.1, 0.2, 0.2]));
     assert_eq!((all[1].taken_at, all[1].content), (5000, None));
     assert_eq!(all[0].person, all[1].person);
+}
+#[test]
+fn levels_are_tuned_from_confirmed_people_once() {
+    use mf_core::grouping::Levels;
+    let d = tempfile::tempdir().unwrap();
+    // Five people in 60 photos each, a day apart.
+    let photos: Vec<_> = (0..300).map(|i| (1_700_000_000 + i as i64 * 86_400, Some(i as i64), vec![print(i % 5, (i / 5) % 60)])).collect();
+    let (mut lib, ids) = library(d.path(), &photos);
+    for w in 0..5 { person(&mut lib, ids.iter().skip(w).step_by(5).map(|f| f[0]).collect(), &format!("P{w}")); }
+    let tuned = mf_core::accuracy::tuned_levels(&lib, &Levels::DEFAULT).unwrap().expect("enough is confirmed");
+    assert!(tuned.possible <= tuned.strong && tuned.strong < Levels::DEFAULT.strong, "{tuned:?}");
+    assert!(tuned.possible >= mf_core::faces::SAME_PERSON);
+    assert_eq!(mf_core::accuracy::tuned_levels(&lib, &tuned).unwrap(), None, "nothing new to tune");
+}
+#[test]
+fn too_little_confirmed_tunes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, ids) = library(d.path(), &[(0, None, vec![print(1, 0)]), (90_000, None, vec![print(1, 1)])]);
+    person(&mut lib, ids.concat(), "A");
+    assert_eq!(mf_core::accuracy::tuned_levels(&lib, &mf_core::grouping::Levels::DEFAULT).unwrap(), None);
 }

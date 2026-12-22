@@ -479,6 +479,9 @@ fn hold(shared: &Shared, report: &mut Report, lib: &Library) -> bool {
     c.has_new_scan()
 }
 
+/// The strong level the library's unsure faces were grouped with, times 10,000.
+const LEVEL: &str = "grouped at level";
+
 /// What the faces step needs.
 struct Faces {
     store: Arc<FaceStore>,
@@ -489,13 +492,15 @@ struct Faces {
     proven: bool,
     /// Photos that stopped the helper before it was proven.
     suspects: Vec<i64>,
+    /// How many faces were confirmed when the levels were last tuned.
+    tuned_for: Option<u64>,
 }
 
 impl Faces {
     /// Reads the known faces and groups them again if the app's levels changed.
     fn prepare(&mut self, shared: &Shared, lib: &mut Library, report: &mut Report) -> rusqlite::Result<()> {
-        const LEVEL: &str = "grouped at level";
         lib.start_matcher(crate::faces::MATCHER)?;
+        self.levels = lib.levels()?;
         self.store.fill(lib)?;
         self.count(lib, report)?;
         let level = (self.levels.strong * 10_000.0) as i64;
@@ -504,6 +509,25 @@ impl Faces {
         }
         // Cut short, the faces left over are placed with the next faces step.
         lib.set_fact(LEVEL, level)
+    }
+
+    /// Levels from the people the user confirmed, worked out again only when more are
+    /// confirmed. A change groups the unsure faces again.
+    fn tune(&mut self, lib: &mut Library, stop: &AtomicBool) -> rusqlite::Result<()> {
+        let confirmed = lib.confirmed_count()?;
+        if self.tuned_for == Some(confirmed) || lib.printing_any()? {
+            return Ok(());
+        }
+        if let Some(levels) = crate::accuracy::tuned_levels(lib, &self.levels)? {
+            lib.set_levels(&levels)?;
+            self.levels = levels;
+            regroup(lib, &self.store, &self.levels, stop)?;
+            lib.set_fact(LEVEL, (levels.strong * 10_000.0) as i64)?;
+        }
+        if !stop.load(Ordering::Relaxed) {
+            self.tuned_for = Some(confirmed);
+        }
+        Ok(())
     }
 
     fn count(&self, lib: &Library, report: &mut Report) -> rusqlite::Result<()> {
@@ -584,7 +608,7 @@ impl Faces {
 
     /// What follows once all faces are found, or after a correction: every face gets a person,
     /// groups of the same person are joined, and people on the People page get a picture.
-    fn finish(&self, shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) -> rusqlite::Result<()> {
+    fn finish(&mut self, shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) -> rusqlite::Result<()> {
         let stop = &shared.interrupt;
         if lib.regroup_due()? {
             regroup(lib, &self.store, &self.levels, stop)?;
@@ -592,6 +616,7 @@ impl Faces {
                 lib.regrouped()?;
             }
         }
+        self.tune(lib, stop)?;
         place_the_rest(lib, &self.store, &self.levels, stop)?;
         join_groups(lib, &self.store, &self.levels, stop)?;
         report.saved(lib);
@@ -634,7 +659,7 @@ fn run(shared: &Shared, lib_path: &std::path::Path, password: &str, every: Durat
         }
     };
     let pool = Pool::new(helper.as_ref());
-    let mut faces = Faces { store, levels: Levels::DEFAULT, on: false, proven: false, suspects: Vec::new() };
+    let mut faces = Faces { store, levels: Levels::DEFAULT, on: false, proven: false, suspects: Vec::new(), tuned_for: None };
     if faces.prepare(shared, &mut lib, &mut report).is_err() {
         report.now.faces_fault = Some("The saved faces could not be read".into());
     }

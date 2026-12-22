@@ -154,7 +154,8 @@ fn matchers(home: &Path, models: &Path) -> Result<Setup, Box<dyn std::error::Err
     let mut matchers = Vec::new();
     let mut add = |name: &str, file: PathBuf, input: Input| -> crate::Outcome {
         if file.is_file() {
-            for mirror in [false, true] {
+            let mirrors: &[bool] = if std::env::var_os("MF_NO_MIRROR").is_some() { &[false] } else { &[false, true] };
+            for &mirror in mirrors {
                 let name = if mirror { format!("{name}, with mirror") } else { name.to_string() };
                 matchers.push(Matcher { name, model: engine.other_model(&file)?, input, mirror, took: Duration::ZERO, runs: 0 });
             }
@@ -165,6 +166,7 @@ fn matchers(home: &Path, models: &Path) -> Result<Setup, Box<dyn std::error::Err
     add("EdgeFace base", models.join("edgeface_base.onnx"), Input::Centred)?;
     add("EdgeFace small", models.join("edgeface_s.onnx"), Input::Centred)?;
     add("AuraFace", models.join("glintr100.onnx"), Input::Centred)?;
+    add("EdgeFace base, 128 numbers", models.join("edgeface_128.onnx"), Input::Plain)?;
     Ok((engine, matchers))
 }
 

@@ -34,6 +34,9 @@ ocr=https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OC
 dino=https://huggingface.co/onnx-community/dinov2-small/resolve/8b1f705a3a7f6f062f6bdd21986c1583d3ef105d/onnx
 get $zoo/face_detection_yunet/face_detection_yunet_2026may.onnx vendor/models/yunet.onnx
 get $zoo/face_recognition_sface/face_recognition_sface_2021dec.onnx vendor/models/sface.onnx
+# The face matcher is made for Basira and kept in the project (see docs/ai-files.md).
+cp models/edgeface.onnx vendor/models/edgeface.onnx
+[ "$(sum vendor/models/edgeface.onnx)" = "$(awk '$2 == "edgeface.onnx" { print $1 }' tools/checksums.txt)" ] || { echo "Checksum differs for edgeface.onnx"; exit 1; }
 get $ocr/det/ch_PP-OCRv5_det_mobile.onnx vendor/models/text_detect.onnx
 get $ocr/rec/en_PP-OCRv5_rec_mobile.onnx vendor/models/text_english.onnx
 get $ocr/rec/arabic_PP-OCRv5_rec_mobile.onnx vendor/models/text_arabic.onnx

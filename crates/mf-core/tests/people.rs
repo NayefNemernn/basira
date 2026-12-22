@@ -354,3 +354,16 @@ fn a_new_library_starts_with_the_matcher_it_has() {
     assert_eq!(lib.start_matcher(2).unwrap(), 0);
     assert!(asked(&lib).is_empty());
 }
+#[test]
+fn levels_are_kept_per_library_and_forgotten_with_a_new_matcher() {
+    use mf_core::grouping::Levels;
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 1);
+    assert_eq!(lib.levels().unwrap(), Levels::DEFAULT);
+    let tuned = Levels { strong: 0.5, possible: 0.42 };
+    lib.set_levels(&tuned).unwrap();
+    assert_eq!(lib.levels().unwrap(), tuned);
+    lib.put_faces(keys[0], None, &[face(1)]).unwrap();
+    lib.start_matcher(-5).unwrap();
+    assert_eq!(lib.levels().unwrap(), Levels::DEFAULT);
+}

@@ -148,6 +148,14 @@ pub fn suggest(pairs: &Pairs) -> Option<Suggested> {
     })
 }
 
+/// Levels from this library's confirmed people, if enough is confirmed and they differ from
+/// `now` by at least 0.01. Small steps are left alone, since each change groups faces again.
+pub fn tuned_levels(lib: &Library, now: &Levels) -> Result<Option<Levels>> {
+    let Some(s) = suggest(&pairs(lib)?) else { return Ok(None) };
+    let moved = (s.levels.strong - now.strong).abs().max((s.levels.possible - now.possible).abs());
+    Ok((moved >= 0.01).then_some(s.levels))
+}
+
 /// The measurement as text, for the user to pass on. Numbers only.
 pub fn report(lib: &Library) -> Result<String> {
     let known = confirmed(lib)?;
@@ -161,8 +169,9 @@ pub fn report(lib: &Library) -> Result<String> {
     let line = |name: &str, level: f32| {
         format!("{name}: level {level:.3}, finds {:.2}% of same pairs, passes {:.4}% of different pairs\n", share(&pairs.same, level) * 100.0, share(&pairs.different, level) * 100.0)
     };
-    t += &line("Strong now", Levels::DEFAULT.strong);
-    t += &line("Possible now", Levels::DEFAULT.possible);
+    let now = lib.levels()?;
+    t += &line("Strong now", now.strong);
+    t += &line("Possible now", now.possible);
     match suggest(&pairs) {
         Some(s) => {
             t += &line("Strong suggested", s.levels.strong);

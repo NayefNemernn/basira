@@ -381,7 +381,7 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                     let cache = PreviewCache::new(file.clone(), password.clone(), threads);
                     let searcher = mf_app::search_view::Searcher::start(file.clone(), password.clone());
                     let store: Arc<FaceStore> = Arc::default();
-                    let levels = Levels::DEFAULT;
+                    let levels = lib.levels().unwrap_or(Levels::DEFAULT);
                     let desk = FaceDesk::start(file.clone(), password.clone(), store.clone(), helper(false), levels);
                     let view = View::new(&ui, lib, cache, searcher, desk, levels, ai_ready);
                     with_state(|s| {
