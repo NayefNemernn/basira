@@ -181,3 +181,34 @@ pub fn report(lib: &Library) -> Result<String> {
     }
     Ok(t)
 }
+
+/// A confirmed face where it is in its photo, for comparing matchers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfirmedFace {
+    pub file: i64,
+    pub person: i64,
+    /// Left, top, width and height, as shares of the photo.
+    pub place: [f32; 4],
+    pub taken_at: i64,
+    pub content: Option<i64>,
+}
+
+/// Every confirmed face, photo by photo.
+pub fn confirmed_faces(lib: &Library) -> Result<Vec<ConfirmedFace>> {
+    lib.connection()
+        .prepare(
+            "SELECT a.file, a.person, a.x, a.y, a.w, a.h, f.taken_at, c.content FROM faces a
+             JOIN files f ON f.key = a.file LEFT JOIN face_checks c ON c.file = a.file
+             WHERE a.sure = 1 AND a.person IS NOT NULL ORDER BY a.file, a.id",
+        )?
+        .query_map([], |r| {
+            Ok(ConfirmedFace {
+                file: r.get(0)?,
+                person: r.get(1)?,
+                place: [r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?],
+                taken_at: r.get(6)?,
+                content: r.get(7)?,
+            })
+        })?
+        .collect()
+}

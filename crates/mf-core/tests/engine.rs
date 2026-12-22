@@ -68,3 +68,16 @@ fn other_models_can_be_timed() {
         assert!(e.time_model(&models().join(f), &shape).unwrap().as_nanos() > 0, "{f}");
     }
 }
+#[test]
+fn another_model_gives_the_same_print_as_the_matcher() {
+    let mut e = engine();
+    let mut other = e.other_model(&models().join("sface.onnx")).unwrap();
+    let a = other.run(&pattern(1), &[1, 3, 112, 112]).unwrap();
+    let b = e.embed(&pattern(1)).unwrap();
+    // Two runs of one model differ only by rounding.
+    let dot: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+    let len = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert_eq!(a.len(), 128);
+    assert!(dot / len(&a) / len(&b) > 0.999);
+    assert!(other.run(&[0.0; 10], &[1, 3, 112, 112]).is_err());
+}

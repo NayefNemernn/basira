@@ -1,6 +1,7 @@
 //! Measures whether the approved design runs without lag. Thrown away after Plan 1.
 
 mod checks;
+mod compare;
 mod fake;
 mod report;
 mod screen;
@@ -92,6 +93,14 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             return Ok(true);
         }
         "ai" => checks::ai(&home, &data, &mut report)?,
+        "compare-models" => {
+            let arg = |n: usize| std::env::args().nth(n).map(PathBuf::from);
+            let models = arg(2).ok_or("Give the folder with the models to compare")?;
+            let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            let library = arg(3).unwrap_or_else(|| base.join("Library/Application Support/Basira/Library/library.db"));
+            compare::run(&home, &models, &library, &base.join("Desktop/Basira model comparison.txt"))?;
+            return Ok(true);
+        }
         "screen" => screen::run(&home, &data, start, &mut report)?,
         "all" => {
             if !data.join("ready").exists() {

@@ -206,6 +206,11 @@ impl Engine {
             .map_err(|_| EngineError::Run(format!("fingerprint has {} numbers", values.len())))
     }
 
+    /// Opens any other model on the same runtime, for comparing matchers.
+    pub fn other_model(&self, file: &Path) -> Result<Model, EngineError> {
+        Ok(Model { session: open(&self.env, file, self.threads)? })
+    }
+
     /// Loads any other model and times one run on blank input, after one run to warm up.
     pub fn time_model(&mut self, file: &Path, shape: &[usize]) -> Result<Duration, EngineError> {
         let mut session = open(&self.env, file, self.threads)?;
@@ -219,6 +224,25 @@ impl Engine {
         }
         Ok(took)
     }
+}
+
+/// A model opened with `Engine::other_model`.
+pub struct Model {
+    session: Session,
+}
+
+impl Model {
+    /// Runs the model on one input of this shape and gives its first answer.
+    pub fn run(&mut self, data: &[f32], shape: &[usize]) -> Result<Vec<f32>, EngineError> {
+        let input = tensor(data, shape)?;
+        let out = self.session.run(ort::inputs![input]).map_err(run_error)?;
+        Ok(out[0].try_extract_tensor::<f32>().map_err(run_error)?.1.to_vec())
+    }
+}
+
+/// The face turned and sized as matchers expect it: 112×112 pixels.
+pub fn aligned(img: &RgbImage, face: &Face) -> RgbImage {
+    align(img, &face.points)
 }
 
 /// The detector answers for squares of these sizes, in pixels.

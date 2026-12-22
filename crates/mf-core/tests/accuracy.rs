@@ -98,3 +98,15 @@ fn report_holds_only_numbers() {
     assert!(text.contains("People confirmed: 3") && text.contains("Faces confirmed: 60"), "{text}");
     for secret in ["Secret", ".jpg", "2023", "17000", d.path().to_str().unwrap()] { assert!(!text.contains(secret), "{secret}: {text}"); }
 }
+
+#[test]
+fn confirmed_faces_are_listed_with_their_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut lib, ids) = library(dir.path(), &[(0, Some(5), vec![print(1, 0), print(2, 0)]), (5000, None, vec![print(1, 1)])]);
+    person(&mut lib, vec![ids[0][0], ids[1][0]], "A");
+    let all = mf_core::accuracy::confirmed_faces(&lib).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!((all[0].taken_at, all[0].content, all[0].place), (0, Some(5), [0.1, 0.1, 0.2, 0.2]));
+    assert_eq!((all[1].taken_at, all[1].content), (5000, None));
+    assert_eq!(all[0].person, all[1].person);
+}
