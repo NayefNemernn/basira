@@ -9,7 +9,7 @@ mkdir -p "$app/MacOS/ai"
 cp target/release/basira "$app/MacOS/Basira"
 cp vendor/runtime/mac/libonnxruntime.dylib vendor/models/yunet.onnx vendor/models/edgeface.onnx "$app/MacOS/ai/"
 { echo "Licences of the AI files in this folder. See docs/ai-files.md in the Basira project."
-  for f in yunet edgeface onnxruntime; do printf '\n\n======== %s ========\n\n' "$f"; cat "docs/licences/$f.txt"; done; } > "$app/MacOS/ai/Licences.txt"
+  for f in yunet edgeface onnxruntime noble-ciphers; do printf '\n\n======== %s ========\n\n' "$f"; cat "docs/licences/$f.txt"; done; } > "$app/MacOS/ai/Licences.txt"
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
