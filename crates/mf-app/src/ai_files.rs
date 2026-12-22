@@ -1,5 +1,6 @@
 //! Finds the AI files that come with the program.
 
+use mf_core::engine::{DETECTOR_FILE, MATCHER_FILE};
 use mf_core::helper::AiFiles;
 use std::path::Path;
 
@@ -18,7 +19,7 @@ pub const RUNTIME: (&str, &str) = if cfg!(target_os = "macos") {
 /// project's build folder, those in the project's `vendor` folder.
 pub fn find(program_dir: &Path) -> Option<AiFiles> {
     let complete = |ai: &AiFiles| {
-        ai.runtime.is_file() && ["yunet.onnx", "sface.onnx"].iter().all(|m| ai.models.join(m).is_file())
+        ai.runtime.is_file() && [DETECTOR_FILE, MATCHER_FILE].iter().all(|m| ai.models.join(m).is_file())
     };
     let beside = program_dir.join("ai");
     let beside = AiFiles { runtime: beside.join(RUNTIME.1), models: beside };
@@ -41,8 +42,8 @@ pub fn check(files: &AiFiles) -> Result<(), String> {
     let runtime = format!("{}/{}", RUNTIME.0, RUNTIME.1);
     for (name, path) in [
         (runtime.as_str(), files.runtime.clone()),
-        ("yunet.onnx", files.models.join("yunet.onnx")),
-        ("sface.onnx", files.models.join("sface.onnx")),
+        (DETECTOR_FILE, files.models.join(DETECTOR_FILE)),
+        (MATCHER_FILE, files.models.join(MATCHER_FILE)),
     ] {
         let known = KNOWN.lines().find_map(|l| l.strip_suffix(name)?.strip_suffix("  "));
         let sum = checksum(&path).map_err(|e| format!("{name} could not be read: {e}"))?;

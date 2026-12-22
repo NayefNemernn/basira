@@ -1,4 +1,5 @@
 use mf_app::ai_files::find;
+use mf_core::engine::{DETECTOR_FILE, MATCHER_FILE};
 
 #[test]
 fn found_beside_the_program() {
@@ -7,7 +8,7 @@ fn found_beside_the_program() {
     let ai = d.path().join("ai");
     std::fs::create_dir(&ai).unwrap();
     let runtime = if cfg!(windows) { "onnxruntime.dll" } else if cfg!(target_os = "macos") { "libonnxruntime.dylib" } else { "libonnxruntime.so" };
-    for f in [runtime, "yunet.onnx", "sface.onnx"] {
+    for f in [runtime, "yunet.onnx", MATCHER_FILE] {
         assert!(find(d.path()).is_none(), "{f} is still missing");
         std::fs::write(ai.join(f), "x").unwrap();
     }
@@ -23,7 +24,7 @@ fn found_in_the_project_while_developing() {
     std::fs::create_dir_all(d.path().join("vendor/runtime").join(sys)).unwrap();
     std::fs::create_dir_all(&program).unwrap();
     std::fs::write(d.path().join("vendor/runtime").join(sys).join(file), "x").unwrap();
-    for f in ["yunet.onnx", "sface.onnx"] { std::fs::write(d.path().join("vendor/models").join(f), "x").unwrap(); }
+    for f in [DETECTOR_FILE, MATCHER_FILE] { std::fs::write(d.path().join("vendor/models").join(f), "x").unwrap(); }
     assert!(find(&program).is_some());
     // Only from a build folder: a "vendor" folder elsewhere is none of ours.
     let other = d.path().join("somewhere/release");
@@ -39,15 +40,15 @@ fn changed_file_is_refused() {
     let d = tempfile::tempdir().unwrap();
     let ai = d.path().join("ai");
     std::fs::create_dir(&ai).unwrap();
-    for f in ["yunet.onnx", "sface.onnx"] { std::fs::copy(project().join("vendor/models").join(f), ai.join(f)).unwrap(); }
+    for f in [DETECTOR_FILE, MATCHER_FILE] { std::fs::copy(project().join("vendor/models").join(f), ai.join(f)).unwrap(); }
     std::fs::copy(project().join("vendor/runtime").join(sys).join(file), ai.join(file)).unwrap();
     let found = find(d.path()).unwrap();
     mf_app::ai_files::check(&found).unwrap();
-    let path = ai.join("sface.onnx");
+    let path = ai.join(MATCHER_FILE);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[1_000_000] ^= 1;
     std::fs::write(&path, bytes).unwrap();
-    assert!(mf_app::ai_files::check(&found).unwrap_err().contains("sface.onnx"));
+    assert!(mf_app::ai_files::check(&found).unwrap_err().contains(MATCHER_FILE));
 }
 #[test]
 fn helper_flag_opens_no_window() {
@@ -73,7 +74,7 @@ fn helper_flag_opens_no_window() {
 fn every_ai_file_is_listed() {
     let sums = std::fs::read_to_string(project().join("tools/checksums.txt")).unwrap();
     let doc = std::fs::read_to_string(project().join("docs/ai-files.md")).unwrap();
-    for f in ["yunet.onnx", "sface.onnx", "windows/onnxruntime.dll", "mac/libonnxruntime.dylib", "linux-x64/libonnxruntime.so", "linux-arm/libonnxruntime.so"] {
+    for f in ["yunet.onnx", MATCHER_FILE, "windows/onnxruntime.dll", "mac/libonnxruntime.dylib", "linux-x64/libonnxruntime.so", "linux-arm/libonnxruntime.so"] {
         let sum = sums.lines().find_map(|l| l.strip_suffix(f)?.strip_suffix("  ")).unwrap_or_else(|| panic!("{f} has no checksum"));
         assert!(doc.contains(&format!("| `{f}` | `{sum}` |")), "{f}");
     }

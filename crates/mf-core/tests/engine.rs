@@ -1,5 +1,5 @@
 //! Needs the files from tools/fetch.sh.
-use mf_core::engine::{Engine, EngineError};
+use mf_core::engine::{Engine, EngineError, DETECTOR_FILE, MATCHER_FILE};
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
@@ -49,7 +49,7 @@ fn missing_files_are_clear() {
 #[test]
 fn damaged_model_is_clear() {
     let d = tempdir().unwrap();
-    for f in ["yunet.onnx", "sface.onnx"] { std::fs::write(d.path().join(f), b"not a model").unwrap(); }
+    for f in [DETECTOR_FILE, MATCHER_FILE] { std::fs::write(d.path().join(f), b"not a model").unwrap(); }
     assert!(matches!(Engine::load(&rt(), d.path(), 1), Err(EngineError::ModelDamaged(_))));
 }
 #[test]
@@ -57,7 +57,7 @@ fn arabic_folder_works() {
     let d = tempdir().unwrap();
     let p = d.path().join("نماذج");
     std::fs::create_dir(&p).unwrap();
-    for f in ["yunet.onnx", "sface.onnx"] { std::fs::copy(models().join(f), p.join(f)).unwrap(); }
+    for f in [DETECTOR_FILE, MATCHER_FILE] { std::fs::copy(models().join(f), p.join(f)).unwrap(); }
     assert!(Engine::load(&rt(), &p, 1).is_ok());
 }
 #[test]
@@ -71,7 +71,7 @@ fn other_models_can_be_timed() {
 #[test]
 fn another_model_gives_the_same_print_as_the_matcher() {
     let mut e = engine();
-    let mut other = e.other_model(&models().join("sface.onnx")).unwrap();
+    let mut other = e.other_model(&models().join(MATCHER_FILE)).unwrap();
     let a = other.run(&pattern(1), &[1, 3, 112, 112]).unwrap();
     let b = e.embed(&pattern(1)).unwrap();
     // Two runs of one model differ only by rounding.

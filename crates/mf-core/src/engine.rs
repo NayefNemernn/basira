@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 const FACE_SIDE: usize = 112;
 
+/// The face finder and the matcher, in the AI folder.
+pub const DETECTOR_FILE: &str = "yunet.onnx";
+pub const MATCHER_FILE: &str = "sface.onnx";
+
 /// Below this the detector is guessing.
 const MIN_SCORE: f32 = 0.7;
 /// Boxes sharing more than this much are the same face.
@@ -122,8 +126,8 @@ impl Engine {
         let env = start(runtime)?;
         let threads = threads.max(1);
         Ok(Engine {
-            detector: open(&env, &models.join("yunet.onnx"), threads)?,
-            recogniser: open(&env, &models.join("sface.onnx"), threads)?,
+            detector: open(&env, &models.join(DETECTOR_FILE), threads)?,
+            recogniser: open(&env, &models.join(MATCHER_FILE), threads)?,
             env,
             threads,
         })
