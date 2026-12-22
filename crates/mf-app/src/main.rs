@@ -232,6 +232,36 @@ fn main() {
     on!(on_send_stop, |v, _ui| v.send.stop());
     on!(on_send_changed, |v, ui| v.send.changed(ui));
     on!(on_send_closed, |v, _ui| v.send.closed());
+    on!(on_send_show_qr, |v, ui| v.send.show_qr(ui));
+    on!(on_send_not_now, |v, ui| v.send.not_now(ui));
+    on!(on_send_stop_phone, |v, ui| v.send.stop_phone(ui));
+    on!(on_send_other_address, |v, ui| v.send.other_address(ui));
+    // Allowing sending to phones, in the panel the first time or in Settings.
+    fn allow_phones(ui: &App, allowed: bool) {
+        with_state(|s| {
+            s.settings.send_to_phones = allowed;
+            let _ = s.settings.save();
+            ui.set_send_phones_allowed(allowed);
+            if let Some(v) = &mut s.view {
+                v.send.set_allowed(ui, allowed);
+            }
+        });
+    }
+    ui.on_send_allow({
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            allow_phones(&ui, true);
+            on_view(&ui, |v, ui| v.send.show_qr(ui));
+        }
+    });
+    ui.on_toggle_send_phones({
+        let ui = ui.as_weak();
+        move || {
+            let Some(ui) = ui.upgrade() else { return };
+            allow_phones(&ui, !ui.get_send_phones_allowed());
+        }
+    });
     on!(on_send_open_folder, |v, _ui| if let Some(folder) = v.send.folder() {
         std::thread::spawn(move || { let _ = open::that_detached(folder); });
     });
@@ -359,6 +389,7 @@ fn show_settings(ui: &App, settings: &Settings) {
     ui.set_index_folder(settings.index_dir.display().to_string().into());
     ui.set_space_warning(space_warning(&settings.index_dir).unwrap_or_default().into());
     ui.set_motion(settings.motion);
+    ui.set_send_phones_allowed(settings.send_to_phones);
 }
 
 fn lock(ui: &App) {
@@ -397,7 +428,8 @@ fn open_off_screen(ui: &App, file: PathBuf, password: String, create: bool) {
                     let store: Arc<FaceStore> = Arc::default();
                     let levels = Levels::DEFAULT;
                     let desk = FaceDesk::start(file.clone(), password.clone(), store.clone(), helper(false), levels);
-                    let send = send_page::SendPage::new(mf_app::send_desk::SendDesk::start(file.clone(), password.clone()));
+                    let allowed = with_state(|s| s.settings.send_to_phones);
+                    let send = send_page::SendPage::new(mf_app::send_desk::SendDesk::start(file.clone(), password.clone()), allowed);
                     let view = View::new(&ui, lib, cache, searcher, desk, send, levels, ai_ready);
                     with_state(|s| {
                         s.worker = Some(Worker::start_with(file, password, store, helper(true)));
@@ -599,6 +631,15 @@ fn run_script(weak: slint::Weak<App>, script: Vec<String>, at: usize) {
                 }
             }),
             "no-clean" => ui.set_send_clean(false),
+            "show-qr" => ui.invoke_send_show_qr(),
+            "allow" => ui.invoke_send_allow(),
+            "help" => ui.set_send_help_open(true),
+            "wait-qr" => {
+                if ui.get_send_state() == "starting" {
+                    next = at;
+                }
+            }
+            "stop-phone" => ui.invoke_send_stop_phone(),
             "wait-send" => {
                 if ui.get_send_counting() || ui.get_send_state() == "copying" {
                     next = at;

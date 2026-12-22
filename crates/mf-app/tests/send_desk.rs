@@ -1,5 +1,5 @@
 //! The send desk: counts what will be sent and copies it into a folder, off the display thread.
-use mf_app::send_desk::{SendAnswer, SendAsk, SendDesk, Summary};
+use mf_app::send_desk::{SendAnswer, SendAsk, SendDesk, Summary, MOST_FILES};
 use mf_core::chosen::What;
 use mf_core::copies::CopyDone;
 use mf_core::library::Library;
@@ -133,4 +133,132 @@ fn lock_ends_a_copy() {
     let count = std::fs::read_dir(&folder).map_or(0, |d| d.count());
     assert!(count < 30, "{count}");
     assert!(no_part_files(&folder));
+}
+
+fn phone(d: &SendDesk, what: What, clean: bool) -> (u64, Vec<SendAnswer>) {
+    let id = d.ask(SendAsk::Phone { what, smaller: false, clean, address: 0 });
+    (id, until(d, id, |a| matches!(a, SendAnswer::Showing { .. } | SendAnswer::Failed(_))))
+}
+fn showing(answers: &[SendAnswer]) -> (Vec<Vec<bool>>, String) {
+    match answers.last() {
+        Some(SendAnswer::Showing { qr, link, .. }) => (qr.clone(), link.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+/// The port of a link such as http://10.0.0.2:5123/TOKEN#KEY.
+fn port_of(link: &str) -> std::net::SocketAddr {
+    let host = link.strip_prefix("http://").unwrap().split('/').next().unwrap();
+    let port: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
+    std::net::SocketAddr::from(([127, 0, 0, 1], port))
+}
+/// The phone's view: the names in the list, unlocked.
+fn names_on_phone(link: &str) -> String {
+    use std::io::{Read, Write};
+    let (rest, key) = link.split_once('#').unwrap();
+    let path = format!("/{}", rest.strip_prefix("http://").unwrap().split_once('/').unwrap().1);
+    let host = rest.strip_prefix("http://").unwrap().split('/').next().unwrap().to_string();
+    let ask = |p: &str, cookie: &str| {
+        let mut s = std::net::TcpStream::connect(&host).unwrap();
+        s.write_all(format!("GET {path}{p} HTTP/1.1\r\nCookie: s={cookie}\r\n\r\n").as_bytes()).unwrap();
+        let mut all = Vec::new();
+        s.read_to_end(&mut all).unwrap();
+        let end = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (String::from_utf8_lossy(&all[..end]).into_owned(), all[end + 4..].to_vec())
+    };
+    let (head, _) = ask("/hello", "");
+    let cookie = head.split("s=").nth(1).unwrap().split(';').next().unwrap().to_string();
+    let (_, body) = ask("/list", &cookie);
+    let key = mf_send::lock::Key::from_text(key).unwrap();
+    String::from_utf8(mf_send::lock::open(&key, mf_send::lock::What::List, 0, 0, true, &body).unwrap()).unwrap()
+}
+fn local_desk(p: &Place) -> SendDesk {
+    let d = desk(p);
+    d.allow_phones(true);
+    d.use_addresses(vec![std::net::Ipv4Addr::LOCALHOST]);
+    d
+}
+
+#[test]
+fn off_in_settings_starts_nothing() {
+    let p = place(&[("a.jpg", b"a")]);
+    let d = desk(&p);
+    d.use_addresses(vec![std::net::Ipv4Addr::LOCALHOST]);
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    assert!(matches!(answers.last(), Some(SendAnswer::Failed(_))), "{answers:?}");
+    assert!(!answers.iter().any(|a| matches!(a, SendAnswer::Showing { .. })));
+}
+
+#[test]
+fn lock_stops_sending() {
+    let p = place(&[("a.jpg", b"a")]);
+    let d = local_desk(&p);
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    let (_, link) = showing(&answers);
+    let addr = port_of(&link);
+    assert!(std::net::TcpStream::connect(addr).is_ok(), "listening while the code is shown");
+    drop(d);
+    let start = Instant::now();
+    while std::net::TcpStream::connect(addr).is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(1), "still listening after Lock");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn stop_and_a_new_look_stop_sending() {
+    let p = place(&[("a.jpg", b"a")]);
+    let d = local_desk(&p);
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    let addr = port_of(&showing(&answers).1);
+    d.ask(SendAsk::Stop);
+    let start = Instant::now();
+    while std::net::TcpStream::connect(addr).is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(1), "still listening after Stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn too_many_files_are_refused_before_starting() {
+    let names: Vec<String> = (0..MOST_FILES + 1).map(|i| format!("p{i}.jpg")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), b"x".as_slice())).collect();
+    let p = place(&files);
+    let d = local_desk(&p);
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    assert!(matches!(answers.last(), Some(SendAnswer::Failed(why)) if why.contains("2,000")), "{answers:?}");
+}
+
+#[test]
+fn photos_that_cannot_be_cleaned_are_left_out() {
+    let p = place(&[("keep.mp4", b"film"), ("phone.heic", b"heic"), ("Secret.jpg", b"not really a jpeg")]);
+    let d = local_desk(&p);
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, true);
+    let list = names_on_phone(&showing(&answers).1);
+    assert!(list.contains("keep.mp4"), "{list}");
+    assert!(!list.contains("phone.heic"), "{list}");
+    assert!(!list.contains("Secret.jpg"), "a photo that cannot be cleaned is left out: {list}");
+    // Without cleaning, everything goes.
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    let list = names_on_phone(&showing(&answers).1);
+    assert!(list.contains("phone.heic") && list.contains("Secret.jpg"), "{list}");
+}
+
+#[test]
+fn qr_code_reads_back_as_the_link() {
+    let p = place(&[("a.jpg", b"a")]);
+    let d = local_desk(&p);
+    let (_, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    let (qr, link) = showing(&answers);
+    assert!(link.starts_with("http://127.0.0.1:"));
+    assert_eq!(qr, mf_send::qr::qr(&link));
+    assert!(qr.len() >= 25 + 8);
+}
+
+#[test]
+fn the_panel_hears_when_the_phone_connects() {
+    let p = place(&[("a.jpg", b"a")]);
+    let d = local_desk(&p);
+    let (id, answers) = phone(&d, What::Folder { root: 1, rel: String::new() }, false);
+    names_on_phone(&showing(&answers).1);
+    until(&d, id, |a| matches!(a, SendAnswer::State(s) if s.connected));
 }

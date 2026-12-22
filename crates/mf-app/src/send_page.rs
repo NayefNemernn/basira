@@ -3,10 +3,10 @@
 
 use crate::library_view::{count_text, plural, size_text};
 use crate::App;
-use mf_app::send_desk::{SendAnswer, SendAsk, SendDesk, Summary};
+use mf_app::send_desk::{SendAnswer, SendAsk, SendDesk, SendState, Summary, MOST_BYTES, MOST_FILES};
 use mf_core::chosen::What;
 use mf_core::copies::CopyDone;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::path::PathBuf;
 
 pub struct SendPage {
@@ -18,6 +18,11 @@ pub struct SendPage {
     /// The copy running or finished, and its folder.
     copying: u64,
     done: Option<CopyDone>,
+    /// The user allowed sending to phones.
+    allowed: bool,
+    /// The QR code being shown, and which of this computer's addresses it uses.
+    phone: u64,
+    address: usize,
 }
 
 fn lines(v: Vec<String>) -> ModelRc<SharedString> {
@@ -49,6 +54,16 @@ pub fn summary_lines(s: &Summary, clean: bool) -> Vec<String> {
             format!("{} files are not photos: they go as they are, with any details inside them.", count_text(n))
         });
     }
+    if s.too_large > 0 {
+        out.push(format!(
+            "{} larger than {} MB: they cannot go by QR code. Use Save to a folder.",
+            plural(s.too_large as u64, "file is", "files are"),
+            MOST_BYTES / 1_000_000
+        ));
+    }
+    if s.files > MOST_FILES {
+        out.push(format!("More than {} files cannot go by QR code. Use Save to a folder.", count_text(MOST_FILES as u64)));
+    }
     if clean && s.cannot_clean > 0 {
         out.push(format!(
             "{} cannot have the place details removed yet, such as HEIC: left out. Turn off removing details to include them.",
@@ -76,9 +91,85 @@ pub fn copy_lines(d: &CopyDone) -> (String, Vec<String>) {
     (head, more)
 }
 
+/// Whether a QR code can be offered for these files.
+pub fn phone_ok(s: &Summary, clean: bool) -> bool {
+    let sendable = s.files.saturating_sub(s.too_large).saturating_sub(if clean { s.cannot_clean } else { 0 });
+    sendable > 0 && s.files <= MOST_FILES
+}
+
+/// The QR code as a picture: black squares on white, 8 pixels each.
+pub fn qr_image(m: &[Vec<bool>]) -> Image {
+    const PX: usize = 8;
+    let side = m.len() * PX;
+    let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(side as u32, side as u32);
+    let pixels = buf.make_mut_slice();
+    for (y, row) in m.iter().enumerate() {
+        for (x, dark) in row.iter().enumerate() {
+            let v = if *dark { 0 } else { 255 };
+            for dy in 0..PX {
+                for dx in 0..PX {
+                    pixels[(y * PX + dy) * side + x * PX + dx] = Rgb8Pixel { r: v, g: v, b: v };
+                }
+            }
+        }
+    }
+    Image::from_rgb8(buf)
+}
+
+fn phone_line(st: &SendState) -> String {
+    match (st.connected, st.sent) {
+        (false, _) => "Waiting for a phone…".into(),
+        (true, 0) => "Phone connected".into(),
+        (true, n) => format!("Phone connected · {} sent", plural(n as u64, "file", "files")),
+    }
+}
+
+fn left_line(st: &SendState) -> String {
+    let s = st.left.as_secs();
+    if s == 0 { String::new() } else { format!("{}:{:02} left", s / 60, s % 60) }
+}
+
 impl SendPage {
-    pub fn new(desk: SendDesk) -> SendPage {
-        SendPage { desk, what: None, asked: 0, summary: None, copying: 0, done: None }
+    pub fn new(desk: SendDesk, allowed: bool) -> SendPage {
+        desk.allow_phones(allowed);
+        SendPage { desk, what: None, asked: 0, summary: None, copying: 0, done: None, allowed, phone: 0, address: 0 }
+    }
+
+    /// The setting changed. Turning it off ends a sending.
+    pub fn set_allowed(&mut self, ui: &App, allowed: bool) {
+        self.allowed = allowed;
+        self.desk.allow_phones(allowed);
+        if !allowed && ui.get_send_state() == "phone" {
+            ui.set_send_state("look".into());
+        }
+    }
+
+    /// "Show QR code": asks first, the first time.
+    pub fn show_qr(&mut self, ui: &App) {
+        if !self.allowed {
+            ui.set_send_state("allow".into());
+            return;
+        }
+        let Some(what) = self.what.clone() else { return };
+        self.phone = self.desk.ask(SendAsk::Phone { what, smaller: ui.get_send_smaller(), clean: ui.get_send_clean(), address: self.address });
+        ui.set_send_help_open(false);
+        ui.set_send_state("starting".into());
+    }
+
+    /// The next of this computer's addresses.
+    pub fn other_address(&mut self, ui: &App) {
+        self.address += 1;
+        self.show_qr(ui);
+    }
+
+    pub fn not_now(&mut self, ui: &App) {
+        ui.set_send_state("look".into());
+    }
+
+    pub fn stop_phone(&mut self, ui: &App) {
+        self.desk.stop_phone();
+        self.phone = 0;
+        ui.set_send_state("look".into());
     }
 
     /// Opens the panel for `what` at once; the counts follow.
@@ -94,6 +185,11 @@ impl SendPage {
         ui.set_send_can_send(false);
         ui.set_send_lines(lines(Vec::new()));
         ui.set_send_folder_offer("".into());
+        ui.set_send_show_copies(true);
+        ui.set_send_phone_ok(false);
+        self.desk.stop_phone();
+        self.phone = 0;
+        self.address = 0;
         ui.set_panel("send".into());
     }
 
@@ -124,11 +220,15 @@ impl SendPage {
     pub fn changed(&mut self, ui: &App) {
         if let Some(s) = &self.summary {
             ui.set_send_lines(lines(summary_lines(s, ui.get_send_clean())));
+            ui.set_send_phone_ok(phone_ok(s, ui.get_send_clean()));
         }
     }
 
-    /// The panel was closed. A copy goes on until it ends or is stopped.
-    pub fn closed(&mut self) {}
+    /// The panel was closed: a sending ends. A copy goes on until it ends or is stopped.
+    pub fn closed(&mut self) {
+        self.desk.stop_phone();
+        self.phone = 0;
+    }
 
     /// Takes in the desk's answers. Called often.
     pub fn tick(&mut self, ui: &App) {
@@ -140,6 +240,7 @@ impl SendPage {
                     ui.set_send_title(title(&s).into());
                     ui.set_send_can_send(s.files > 0);
                     ui.set_send_lines(lines(summary_lines(&s, ui.get_send_clean())));
+                    ui.set_send_phone_ok(phone_ok(&s, ui.get_send_clean()));
                     ui.set_send_folder_offer(
                         s.folder.as_ref().map_or(String::new(), |f| format!("Whole folder: {} ({})", f.title, plural(f.files as u64, "file", "files"))).into(),
                     );
@@ -155,7 +256,29 @@ impl SendPage {
                     ui.set_send_result_lines(lines(more));
                     self.done = Some(d);
                 }
-                SendAnswer::Failed(why) if n == self.asked || n == self.copying => {
+                SendAnswer::Showing { qr, addresses, .. } if n == self.phone => {
+                    ui.set_send_qr(qr_image(&qr));
+                    ui.set_send_more_addresses(addresses > 1);
+                    ui.set_send_phone_line("Waiting for a phone…".into());
+                    ui.set_send_left("10:00 left".into());
+                    ui.set_send_state("phone".into());
+                }
+                SendAnswer::State(st) if n == self.phone && self.phone != 0 => {
+                    if st.ended {
+                        self.phone = 0;
+                        ui.set_send_state("failed".into());
+                        ui.set_send_result(if st.sent > 0 {
+                            format!("Sending has ended. {} sent.", plural(st.sent as u64, "file was", "files were"))
+                        } else {
+                            "Sending has ended.".into()
+                        }.into());
+                        ui.set_send_result_lines(lines(Vec::new()));
+                    } else {
+                        ui.set_send_phone_line(phone_line(&st).into());
+                        ui.set_send_left(left_line(&st).into());
+                    }
+                }
+                SendAnswer::Failed(why) if n == self.asked || n == self.copying || (n == self.phone && self.phone != 0) => {
                     ui.set_send_counting(false);
                     ui.set_send_state("failed".into());
                     ui.set_send_result(why.into());

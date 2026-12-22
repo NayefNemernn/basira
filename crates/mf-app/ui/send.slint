@@ -31,6 +31,17 @@ export component SendPanel inherits VerticalLayout {
     in property <string> progress;
     in property <string> result;
     in property <[string]> result-lines;
+    in property <bool> phone-ok;
+    in property <image> qr;
+    in property <string> phone-line;
+    in property <string> left;
+    in property <bool> more-addresses;
+    in-out property <bool> help-open;
+    callback show-qr();
+    callback allow();
+    callback not-now();
+    callback stop-phone();
+    callback other-address();
     callback whole-folder();
     callback to-folder();
     callback stop();
@@ -54,10 +65,41 @@ export component SendPanel inherits VerticalLayout {
         Text { text: Words.location; color: Theme.dim; font-size: 13px; }
         Tick { text: Words.remove-place; on: root.clean; toggled => { root.clean = !root.clean; root.changed(); } }
         Rectangle { height: 10px; }
-        HorizontalLayout { alignment: start; spacing: 12px; Outlined { text: Words.save-to-folder; clicked => { root.to-folder(); } } }
+        HorizontalLayout {
+            alignment: start; spacing: 12px;
+            if root.phone-ok: Outlined { text: Words.show-qr; clicked => { root.show-qr(); } }
+            Outlined { text: Words.save-to-folder; clicked => { root.to-folder(); } }
+        }
         Text { text: Words.folder-not-locked; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
     }
     if root.state == "look" && !root.can-send && !root.counting: Text { text: Words.nothing-to-send; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+    if root.state == "allow": VerticalLayout {
+        spacing: 14px;
+        Text { text: Words.allow-question; color: Theme.text; font-size: 15px; wrap: word-wrap; }
+        HorizontalLayout { alignment: start; spacing: 12px; Outlined { text: Words.allow; clicked => { root.allow(); } } Outlined { text: Words.not-now; clicked => { root.not-now(); } } }
+    }
+    if root.state == "starting": Text { text: Words.counting; color: Theme.soft; font-size: 14px; }
+    if root.state == "phone": VerticalLayout {
+        spacing: 10px;
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                width: 300px; height: 300px; background: #ffffff;
+                Image { width: 288px; height: 288px; source: root.qr; image-rendering: pixelated; }
+            }
+        }
+        Text { text: Words.scan-with-phone; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+        Text { text: root.phone-line; color: Theme.text; font-size: 15px; font-weight: 500; }
+        Text { text: root.left; color: Theme.soft; font-size: 14px; }
+        HorizontalLayout { alignment: start; Outlined { text: Words.stop-sending; clicked => { root.stop-phone(); } } }
+        HorizontalLayout { alignment: start; spacing: 22px;
+            Link { text: Words.not-working; clicked => { root.help-open = !root.help-open; } }
+            if root.more-addresses: Link { text: Words.try-another; clicked => { root.other-address(); } }
+        }
+        if root.help-open: Text { text: Words.not-working-help; color: Theme.soft; font-size: 13px; wrap: word-wrap; }
+        Text { text: Words.hotspot-safest; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+        Text { text: Words.phone-unprotected; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+    }
     if root.state == "copying": VerticalLayout {
         spacing: 12px;
         Text { text: root.progress; color: Theme.text; font-size: 15px; }

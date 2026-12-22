@@ -87,6 +87,19 @@ export component App inherits Window {
     callback send-open-folder();
     callback send-changed();
     callback send-closed();
+    in property <bool> send-phone-ok;
+    in property <image> send-qr;
+    in property <string> send-phone-line;
+    in property <string> send-left;
+    in property <bool> send-more-addresses;
+    in-out property <bool> send-help-open;
+    callback send-show-qr();
+    callback send-allow();
+    callback send-not-now();
+    callback send-stop-phone();
+    callback send-other-address();
+    in property <bool> send-phones-allowed;
+    callback toggle-send-phones();
     // Photo page
     in property <image> photo;
     in property <string> photo-name;
@@ -442,6 +455,17 @@ export component App inherits Window {
                 progress: root.send-progress;
                 result: root.send-result;
                 result-lines: root.send-result-lines;
+                phone-ok: root.send-phone-ok;
+                qr: root.send-qr;
+                phone-line: root.send-phone-line;
+                left: root.send-left;
+                more-addresses: root.send-more-addresses;
+                help-open <=> root.send-help-open;
+                show-qr => { root.send-show-qr(); }
+                allow => { root.send-allow(); }
+                not-now => { root.send-not-now(); }
+                stop-phone => { root.send-stop-phone(); }
+                other-address => { root.send-other-address(); }
                 whole-folder => { root.send-whole-folder(); }
                 to-folder => { root.send-to-folder(); }
                 stop => { root.send-stop(); }
@@ -492,6 +516,10 @@ export component App inherits Window {
                 HorizontalLayout { alignment: start; Outlined { text: root.faces-on ? Words.faces-find-on : Words.faces-find-off; clicked => { root.toggle-faces(); } } }
                 HorizontalLayout { alignment: start; Outlined { text: Words.faces-delete; clicked => { root.delete-faces(); } } }
                 if root.faces-note != "": Text { text: root.faces-note; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+                Rectangle { height: 18px; }
+                Text { text: Words.send-to-phones; color: Theme.text; font-size: 15px; font-weight: 500; }
+                Text { text: Words.send-to-phones-line; color: Theme.dim; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout { alignment: start; Outlined { text: root.send-phones-allowed ? Words.send-to-phones-on : Words.send-to-phones-off; clicked => { root.toggle-send-phones(); } } }
             } }
         }
     }

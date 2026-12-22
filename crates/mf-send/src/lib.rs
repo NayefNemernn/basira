@@ -9,6 +9,9 @@ pub mod server;
 
 use std::io::{self, Read, Seek};
 
+/// So that no other part of Basira needs `std::net`.
+pub use std::net::Ipv4Addr;
+
 pub use address::addresses;
 pub use server::{start, SendState, Sending, PIECE};
 
