@@ -3,6 +3,7 @@
 //! for new photos, and forgotten copies can be found later.
 
 use crate::chosen::Chosen;
+use crate::clean::Cleaning;
 use crate::library::{FileRow, Library};
 use rusqlite::{params, Result};
 use std::collections::HashSet;
@@ -207,6 +208,36 @@ fn copy_one(from: &Path, to: &Path, stop: &AtomicBool, done_bytes: &mut u64, pro
     one
 }
 
+/// Writes cleaned bytes to `to` through `to.part`, with the original's modified time.
+fn write_one(from: &Path, data: &[u8], to: &Path, done_bytes: &mut u64) -> One {
+    let mut part_name = to.file_name().unwrap_or_default().to_os_string();
+    part_name.push(".part");
+    let part = to.with_file_name(part_name);
+    let result = (|| -> std::io::Result<()> {
+        let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
+        dst.write_all(data)?;
+        if let Ok(t) = std::fs::metadata(from).and_then(|m| m.modified()) {
+            dst.set_modified(t)?;
+        }
+        dst.sync_all()?;
+        drop(dst);
+        if to.exists() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        std::fs::rename(&part, to)
+    })();
+    match result {
+        Ok(()) => {
+            *done_bytes += data.len() as u64;
+            One::Copied(data.len() as u64)
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&part);
+            One::Failed
+        }
+    }
+}
+
 /// Copies the chosen files into one new folder inside `inside`. `progress` gets the files
 /// copied and bytes written so far. `clean` removes place and camera details from photos.
 pub fn copy_to_folder(
@@ -217,7 +248,6 @@ pub fn copy_to_folder(
     stop: &AtomicBool,
     progress: &mut dyn FnMut(usize, u64),
 ) -> std::result::Result<CopyDone, CopyError> {
-    let _ = clean;
     let free = free_space(inside).ok_or_else(|| CopyError::CannotWrite("the folder cannot be reached".into()))?;
     if chosen.bytes > free {
         return Err(CopyError::NotEnoughSpace { needs: chosen.bytes, free });
@@ -242,12 +272,42 @@ pub fn copy_to_folder(
             done.failed += 1;
             continue;
         };
+        // Photos whose details must go are cleaned in memory; a RAW or TIFF becomes a JPEG.
+        let mut cleaned = None;
+        if clean && file.kind == crate::library::Kind::Photo {
+            match crate::clean::cleaning(file) {
+                Cleaning::Cannot => {
+                    done.left_out += 1;
+                    continue;
+                }
+                Cleaning::Can => match crate::clean::clean_file(file, &from) {
+                    Some(c) => cleaned = Some(c),
+                    None if from.is_file() => {
+                        done.left_out += 1;
+                        continue;
+                    }
+                    None => {
+                        done.failed += 1;
+                        continue;
+                    }
+                },
+                Cleaning::AsItIs => {}
+            }
+        }
+        let mut wanted = safe_name(&file.name);
+        if let Some((_, Some(ending))) = &cleaned {
+            wanted = safe_name(&format!("{}.{ending}", split_ending(&wanted).0));
+        }
         // Names are compared without case, as Windows and macOS do.
-        let name = numbered(&safe_name(&file.name), |n| !used.contains(&n.to_lowercase()) && !folder.join(n).exists());
+        let name = numbered(&wanted, |n| !used.contains(&n.to_lowercase()) && !folder.join(n).exists());
         used.insert(name.to_lowercase());
         let to = folder.join(&name);
         let copied = done.copied;
-        match copy_one(&from, &to, stop, &mut bytes, &mut |b| progress(copied, b)) {
+        let one = match &cleaned {
+            Some((data, _)) => write_one(&from, data, &to, &mut bytes),
+            None => copy_one(&from, &to, stop, &mut bytes, &mut |b| progress(copied, b)),
+        };
+        match one {
             One::Copied(size) => {
                 done.copied += 1;
                 made.push((name, file, size, seconds(std::fs::metadata(&to).and_then(|m| m.modified()))));

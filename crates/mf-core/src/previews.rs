@@ -21,14 +21,15 @@ pub enum PreviewError {
 }
 
 pub fn make_small(path: &Path) -> Result<Vec<u8>, PreviewError> {
-    make(path, SMALL_SIDE, 72)
+    make_jpeg(path, SMALL_SIDE, 72)
 }
 
 pub fn make_cover(path: &Path) -> Result<Vec<u8>, PreviewError> {
-    make(path, COVER_SIDE, 80)
+    make_jpeg(path, COVER_SIDE, 80)
 }
 
-fn make(path: &Path, long: u32, quality: u8) -> Result<Vec<u8>, PreviewError> {
+/// A JPEG of the picture, turned upright, with its long side at most `long`. It holds no details.
+pub(crate) fn make_jpeg(path: &Path, long: u32, quality: u8) -> Result<Vec<u8>, PreviewError> {
     if !path.is_file() {
         return Err(PreviewError::Gone);
     }
