@@ -138,8 +138,9 @@ pub fn run(home: &Path, models: &Path, library: &Path, out: &Path) -> crate::Out
     result
 }
 
-fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) -> crate::Outcome {
-    let lib = Library::open(copy, password).map_err(|_| "The password is wrong, or the library could not be read")?;
+type Setup = (Engine, Vec<Matcher>);
+
+fn matchers(home: &Path, models: &Path) -> Result<Setup, Box<dyn std::error::Error>> {
     let (system, runtime) = match std::env::consts::OS {
         "macos" => ("mac", "libonnxruntime.dylib"),
         "windows" => ("windows", "onnxruntime.dll"),
@@ -149,9 +150,9 @@ fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) 
     let runtime = std::path::absolute(home.join("vendor/runtime").join(system).join(runtime))?;
     let basic = home.join("vendor/models");
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let mut engine = Engine::load(&runtime, &basic, cores)?;
+    let engine = Engine::load(&runtime, &basic, cores)?;
     let mut matchers = Vec::new();
-    let mut add = |name: &str, file: PathBuf, input: Input, engine: &Engine| -> crate::Outcome {
+    let mut add = |name: &str, file: PathBuf, input: Input| -> crate::Outcome {
         if file.is_file() {
             for mirror in [false, true] {
                 let name = if mirror { format!("{name}, with mirror") } else { name.to_string() };
@@ -160,10 +161,24 @@ fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) 
         }
         Ok(())
     };
-    add("Today's model (SFace)", basic.join("sface.onnx"), Input::Plain, &engine)?;
-    add("EdgeFace base", models.join("edgeface_base.onnx"), Input::Centred, &engine)?;
-    add("EdgeFace small", models.join("edgeface_s.onnx"), Input::Centred, &engine)?;
-    add("AuraFace", models.join("glintr100.onnx"), Input::Centred, &engine)?;
+    add("Today's model (SFace)", basic.join("sface.onnx"), Input::Plain)?;
+    add("EdgeFace base", models.join("edgeface_base.onnx"), Input::Centred)?;
+    add("EdgeFace small", models.join("edgeface_s.onnx"), Input::Centred)?;
+    add("AuraFace", models.join("glintr100.onnx"), Input::Centred)?;
+    Ok((engine, matchers))
+}
+
+fn take(matchers: &mut [Matcher], prints: &mut [Vec<Vec<f32>>], img: &RgbImage, face: &Face) -> crate::Outcome {
+    let upright = aligned(img, face);
+    for (m, matcher) in matchers.iter_mut().enumerate() {
+        prints[m].push(print_of(matcher, &upright)?);
+    }
+    Ok(())
+}
+
+fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) -> crate::Outcome {
+    let lib = Library::open(copy, password).map_err(|_| "The password is wrong, or the library could not be read")?;
+    let (mut engine, mut matchers) = matchers(home, models)?;
 
     // Confirmed faces, photo by photo.
     let confirmed = mf_core::accuracy::confirmed_faces(&lib)?;
@@ -211,15 +226,67 @@ fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) 
         faces.extend(found.iter().enumerate().filter(|(i, _)| !used[*i]).map(|(_, f)| (None, f)));
         let (taken_at, content) = (ours[0].taken_at, ours[0].content);
         for (person, face) in faces {
-            let upright = aligned(&img, face);
-            for (m, matcher) in matchers.iter_mut().enumerate() {
-                prints[m].push(print_of(matcher, &upright)?);
-            }
+            take(&mut matchers, &mut prints, &img, face)?;
             known.push(Known { person, file: *file, taken_at, content });
         }
     }
+    let mut t = String::from("Basira face matcher comparison. Numbers only: no names, files, folders or dates.\n\n");
+    let _ = writeln!(t, "Photos read: {}\nConfirmed faces: {}\nConfirmed faces not found again: {}\nConfirmed faces in photos that could not be read: {unread}", photos.len(), confirmed.len(), unmatched);
+    t += &table(&matchers, &prints, &known);
+    std::fs::write(out, &t)?;
+    println!("\n{t}\nSaved to {}", out.display());
+    Ok(())
+}
 
-    // The same pairs for every matcher.
+/// Compares the matchers on a folder with one folder of photos per person, such as LFW.
+pub fn run_folder(home: &Path, models: &Path, folder: &Path, out: &Path) -> crate::Outcome {
+    let (mut engine, mut matchers) = matchers(home, models)?;
+    let mut people: Vec<PathBuf> = std::fs::read_dir(folder)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    people.sort();
+    let mut known: Vec<Known> = Vec::new();
+    let mut prints: Vec<Vec<Vec<f32>>> = vec![Vec::new(); matchers.len()];
+    let (mut photos, mut missed) = (0, 0);
+    for (person, dir) in people.iter().enumerate() {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        files.sort();
+        for file in files {
+            photos += 1;
+            if photos % 1000 == 0 {
+                println!("{photos} photos");
+            }
+            let Ok(img) = mf_core::picture::open_upright(&file, 1024) else { continue };
+            // The person is the face nearest the middle.
+            let found = engine.find_faces(&img, Look::Once)?;
+            let middle = |f: &Face| ((f.x + f.w / 2.0 - 0.5).powi(2) + (f.y + f.h / 2.0 - 0.5).powi(2)) as f64;
+            let Some(face) = found.iter().min_by(|a, b| middle(a).total_cmp(&middle(b))) else {
+                missed += 1;
+                continue;
+            };
+            take(&mut matchers, &mut prints, &img, face)?;
+            known.push(Known { person: Some(person as i64), file: photos, taken_at: photos * 1000, content: None });
+        }
+    }
+    // For working out a smaller fingerprint: every print, and whose face it is.
+    if let Some(dir) = std::env::var_os("MF_DUMP").map(PathBuf::from) {
+        std::fs::create_dir_all(&dir)?;
+        let people: Vec<u8> = known.iter().flat_map(|k| k.person.unwrap_or(-1).to_le_bytes()).collect();
+        std::fs::write(dir.join("people.bin"), people)?;
+        for (m, matcher) in matchers.iter().enumerate() {
+            let bytes: Vec<u8> = prints[m].iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(dir.join(format!("{m}.bin")), bytes)?;
+            println!("{m}: {}", matcher.name);
+        }
+    }
+    let mut t = String::from("Basira face matcher comparison on a public collection.\n\n");
+    let _ = writeln!(t, "People: {}\nPhotos: {photos}\nNo face found: {missed}", people.len());
+    t += &table(&matchers, &prints, &known);
+    std::fs::write(out, &t)?;
+    println!("\n{t}\nSaved to {}", out.display());
+    Ok(())
+}
+
+/// The same pairs for every matcher, and how many of them each one gets right.
+fn table(matchers: &[Matcher], prints: &[Vec<Vec<f32>>], known: &[Known]) -> String {
     let mut same_pairs = Vec::new();
     let mut by_person: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, k) in known.iter().enumerate() {
@@ -227,7 +294,9 @@ fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) 
             by_person.entry(p).or_default().push(i);
         }
     }
-    for faces in by_person.values() {
+    let mut persons: Vec<_> = by_person.into_iter().collect();
+    persons.sort_by_key(|p| p.0);
+    for (_, faces) in &persons {
         let mut mine = Vec::new();
         for (x, &a) in faces.iter().enumerate() {
             for &b in &faces[x + 1..] {
@@ -256,9 +325,7 @@ fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) 
             }
         }
     }
-
-    let mut t = String::from("Basira face matcher comparison. Numbers only: no names, files, folders or dates.\n\n");
-    let _ = writeln!(t, "Photos read: {}\nConfirmed faces: {}\nConfirmed faces not found again: {}\nConfirmed faces in photos that could not be read: {unread}", photos.len(), confirmed.len(), unmatched);
+    let mut t = String::new();
     let _ = writeln!(t, "Faces compared: {}\nPairs of the same person: {}\nPairs of different people: {}\n", known.len(), same_pairs.len(), different_pairs.len());
     let _ = writeln!(t, "Share of same-person pairs found, with wrong matches kept to:");
     let _ = writeln!(t, "matcher | 1 in 10,000 (level) | 1 in 1,000 (level) | 1 in 100 (level) | ms per face on this computer");
@@ -276,9 +343,7 @@ fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) 
         let ms = matcher.took.as_secs_f64() * 1000.0 / matcher.runs.max(1) as f64;
         let _ = writeln!(t, "{} | {} | {:.1}", matcher.name, cols.join(" | "), ms);
     }
-    std::fs::write(out, &t)?;
-    println!("\n{t}\nSaved to {}", out.display());
-    Ok(())
+    t
 }
 
 #[cfg(test)]

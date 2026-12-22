@@ -6,6 +6,10 @@ use std::path::Path;
 
 pub const DIM: usize = 128;
 
+/// The matcher that makes the fingerprints. A library whose faces were made by another one
+/// gives them new fingerprints, keeping who they are.
+pub const MATCHER: i64 = 1;
+
 /// SFace's published score above which two faces are the same person.
 pub const SAME_PERSON: f32 = 0.363;
 

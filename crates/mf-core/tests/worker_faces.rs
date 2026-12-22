@@ -257,3 +257,29 @@ fn failed_photos_are_counted() {
     assert_eq!(wait_for(&w, "faces", faces_done(4)).faces_failed, 1);
     assert_eq!(rescan(&w).faces_failed, 1);
 }
+#[test]
+fn a_new_matcher_prints_again_and_keeps_names() {
+    let place = Place::new(true);
+    {
+        let w = place.start();
+        wait_for(&w, "faces", faces_done(3));
+    }
+    let a = place.person_in("a1.jpg").unwrap();
+    let mut lib = place.lib();
+    lib.edit(&Edit::Name(a.id, "Eileen".into())).unwrap();
+    let ids: Vec<i64> = lib.faces_of_person(a.id).unwrap().iter().map(|f| f.id).collect();
+    lib.edit(&Edit::Same(ids.clone(), a.id)).unwrap();
+    // As if the faces had been found by an older matcher.
+    lib.start_matcher(-1).unwrap();
+    drop(lib);
+    let store = Arc::new(FaceStore::default());
+    let w = Worker::start_with(place.db.clone(), PASSWORD.into(), store.clone(), Some(helper(&[])));
+    wait_for(&w, "new prints", |p| p.step == Step::Idle && p.scans > 0 && p.faces_done >= 3);
+    let lib = place.lib();
+    let again: Vec<i64> = lib.faces_of_person(a.id).unwrap().iter().map(|f| f.id).collect();
+    assert_eq!(again, ids, "the same faces keep their person");
+    assert_eq!(lib.person(a.id).unwrap().unwrap().name, "Eileen");
+    assert_ne!(place.person_in("b1.jpg").unwrap().id, a.id);
+    assert_eq!(store.len(), 3);
+    assert!(lib.needs_faces(10).unwrap().is_empty());
+}

@@ -92,6 +92,12 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             checks::people_library(&dir)?;
             return Ok(true);
         }
+        "compare-folder" => {
+            let arg = |n: usize| std::env::args().nth(n).map(PathBuf::from);
+            let (models, folder, out) = (arg(2).ok_or("models folder")?, arg(3).ok_or("photo folder")?, arg(4).ok_or("result file")?);
+            compare::run_folder(&home, &models, &folder, &out)?;
+            return Ok(true);
+        }
         "ai" => checks::ai(&home, &data, &mut report)?,
         "compare-models" => {
             let arg = |n: usize| std::env::args().nth(n).map(PathBuf::from);

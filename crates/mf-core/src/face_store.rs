@@ -24,6 +24,9 @@ fn as_print(bytes: &[u8]) -> Option<[i8; DIM]> {
     Some(bytes.map(|x| x as i8))
 }
 
+/// Faces whose fingerprints are from the matcher in use.
+const READY: &str = "file NOT IN (SELECT file FROM face_checks WHERE fault = 'print again')";
+
 impl FaceStore {
     fn read(&self) -> RwLockReadGuard<'_, FaceIndex> {
         self.0.read().unwrap_or_else(PoisonError::into_inner)
@@ -52,7 +55,7 @@ impl FaceStore {
         let cells = centres.len() / DIM;
         let mut counts = vec![0usize; cells];
         let mut total = 0;
-        let mut rows = view.prepare("SELECT cell, count(*) FROM faces GROUP BY cell")?;
+        let mut rows = view.prepare(&format!("SELECT cell, count(*) FROM faces WHERE {READY} GROUP BY cell"))?;
         let mut rows = rows.query([])?;
         while let Some(r) = rows.next()? {
             let n = r.get::<_, i64>(1)? as usize;
@@ -63,7 +66,7 @@ impl FaceStore {
         }
         // Each face goes straight to its place, so nothing is held twice.
         let mut filling = FaceIndex::filling(centres, &counts, total);
-        let mut faces = view.prepare("SELECT id, cell, print FROM faces")?;
+        let mut faces = view.prepare(&format!("SELECT id, cell, print FROM faces WHERE {READY}"))?;
         let mut faces = faces.query([])?;
         while let Some(r) = faces.next()? {
             let cell = r.get::<_, Option<i64>>(1)?.map(|c| c as usize).filter(|c| *c < cells);

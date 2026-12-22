@@ -284,3 +284,73 @@ fn people_are_found_by_name() {
     assert!(lib.same_name("omar", b).unwrap().is_none(), "not the person's own");
     assert!(lib.same_name("", a).unwrap().is_none());
 }
+
+fn at(x: f32, seed: i8) -> FoundFace {
+    let mut f = face(seed);
+    f.face.x = x;
+    f
+}
+#[test]
+fn a_new_matcher_asks_again_only_for_photos_with_faces() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 2);
+    lib.put_faces(keys[0], Some(5), &[face(1)]).unwrap();
+    lib.put_faces(keys[1], None, &[]).unwrap();
+    assert!(asked(&lib).is_empty());
+    assert_eq!(lib.start_matcher(2).unwrap(), 1);
+    assert_eq!(asked(&lib), [keys[0]]);
+    assert!(lib.printing_again(keys[0]).unwrap());
+    assert_eq!(lib.face_counts().unwrap().0, 1, "the photo waiting counts as not done");
+    assert_eq!(lib.start_matcher(2).unwrap(), 0, "only once");
+    assert_eq!(lib.face_failures().unwrap(), 0);
+}
+#[test]
+fn printing_again_keeps_people_and_names() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 2);
+    let ids = one_each(&mut lib, &keys);
+    let p = new_person(&mut lib, &ids);
+    lib.edit(&Edit::Name(p, "Sami".into())).unwrap();
+    lib.start_matcher(2).unwrap();
+    let new = at(0.1, 40);
+    let printed = lib.print_again(keys[0], &[new.clone()]).unwrap();
+    assert_eq!(printed, vec![(ids[0], new.print)]);
+    let f = lib.face(ids[0]).unwrap().unwrap();
+    assert_eq!((f.person, f.sure), (Some(p), true));
+    assert_eq!(lib.faces_of_person(p).unwrap().len(), 2);
+    assert!(!lib.printing_again(keys[0]).unwrap());
+    assert_eq!(asked(&lib), [keys[1]]);
+    assert_eq!(lib.people_named("Sami").unwrap().len(), 1);
+}
+#[test]
+fn printing_again_drops_a_lost_face_and_adds_a_new_one() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 1);
+    let ids = lib.put_faces(keys[0], None, &[at(0.1, 1), at(0.6, 2)]).unwrap();
+    lib.start_matcher(2).unwrap();
+    let printed = lib.print_again(keys[0], &[at(0.6, 3), at(0.35, 4)]).unwrap();
+    assert_eq!(printed.len(), 2);
+    assert_eq!(printed[0].0, ids[1], "the face at 0.6 keeps its id");
+    assert!(lib.face(ids[0]).unwrap().is_none());
+    assert_eq!(lib.faces_of(keys[0]).unwrap().len(), 2);
+    assert_eq!(lib.face_counts().unwrap(), (1, 1, 2));
+}
+#[test]
+fn faces_waiting_for_new_prints_are_not_searched() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 2);
+    one_each(&mut lib, &keys);
+    lib.start_matcher(2).unwrap();
+    lib.print_again(keys[1], &[face(9)]).unwrap();
+    let store = mf_core::face_store::FaceStore::load(&lib).unwrap();
+    assert_eq!(store.len(), 1);
+}
+#[test]
+fn a_new_library_starts_with_the_matcher_it_has() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, keys) = library(d.path(), 1);
+    assert_eq!(lib.start_matcher(2).unwrap(), 0);
+    lib.put_faces(keys[0], None, &[face(1)]).unwrap();
+    assert_eq!(lib.start_matcher(2).unwrap(), 0);
+    assert!(asked(&lib).is_empty());
+}

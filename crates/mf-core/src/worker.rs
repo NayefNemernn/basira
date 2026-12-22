@@ -495,6 +495,7 @@ impl Faces {
     /// Reads the known faces and groups them again if the app's levels changed.
     fn prepare(&mut self, shared: &Shared, lib: &mut Library, report: &mut Report) -> rusqlite::Result<()> {
         const LEVEL: &str = "grouped at level";
+        lib.start_matcher(crate::faces::MATCHER)?;
         self.store.fill(lib)?;
         self.count(lib, report)?;
         let level = (self.levels.strong * 10_000.0) as i64;
@@ -520,7 +521,9 @@ impl Faces {
         let mut jobs = Vec::with_capacity(files.len());
         for f in files {
             if let Ok(path) = lib.full_path(f) {
-                jobs.push(Job { key: f.key, ask: Ask { path, faces: Some(Look::Twice), ..Ask::default() }, content: lib.face_content(f.key)? });
+                // New fingerprints are wanted even if the photo is the same.
+                let content = if lib.printing_again(f.key)? { None } else { lib.face_content(f.key)? };
+                jobs.push(Job { key: f.key, ask: Ask { path, faces: Some(Look::Twice), ..Ask::default() }, content });
             }
         }
         for m in pool.run(jobs) {
@@ -533,6 +536,12 @@ impl Faces {
             };
             report.now.faces_looked += 1;
             match found {
+                Ok(faces) if lib.printing_again(m.key)? => {
+                    // Grouped again once every photo has its new fingerprints.
+                    let printed = lib.print_again(m.key, &faces)?;
+                    self.store.add(&printed);
+                    self.proven = true;
+                }
                 Ok(faces) => {
                     let ids = lib.put_faces(m.key, m.content, &faces)?;
                     self.store.add(&ids.iter().zip(&faces).map(|(id, f)| (*id, f.print)).collect::<Vec<_>>());
@@ -577,6 +586,12 @@ impl Faces {
     /// groups of the same person are joined, and people on the People page get a picture.
     fn finish(&self, shared: &Shared, lib: &mut Library, pool: &Pool, report: &mut Report) -> rusqlite::Result<()> {
         let stop = &shared.interrupt;
+        if lib.regroup_due()? {
+            regroup(lib, &self.store, &self.levels, stop)?;
+            if !stop.load(Ordering::Relaxed) {
+                lib.regrouped()?;
+            }
+        }
         place_the_rest(lib, &self.store, &self.levels, stop)?;
         join_groups(lib, &self.store, &self.levels, stop)?;
         report.saved(lib);

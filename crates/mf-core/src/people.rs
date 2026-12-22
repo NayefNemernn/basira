@@ -1,5 +1,6 @@
 //! Faces found in photos and the people they belong to, inside the encrypted library.
 
+use crate::faces::DIM;
 use crate::helper::FoundFace;
 use crate::library::{file_row, kind_code, state_code, FileRow, Kind, Library, State, ROW_COLUMNS};
 use rusqlite::{params, OptionalExtension, Result, Row, Transaction};
@@ -26,6 +27,23 @@ pub(crate) const TABLES: &str = "
     CREATE INDEX IF NOT EXISTS not_person_person ON not_person (person);
     CREATE TABLE IF NOT EXISTS face_cells (cell INTEGER PRIMARY KEY, centre BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value) WITHOUT ROWID;";
+
+/// Which matcher made the fingerprints in this library.
+const MATCHER: &str = "matcher";
+/// Photos whose faces wait for new fingerprints.
+pub(crate) const PRINT_AGAIN: &str = "print again";
+const REGROUP: &str = "regroup after new prints";
+/// A face found again shares at least this much of its box with the one saved before.
+const SAME_FACE_AGAIN: f32 = 0.5;
+
+fn box_overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    if w <= 0.0 || h <= 0.0 {
+        return 0.0;
+    }
+    w * h / (a[2] * a[3] + b[2] * b[3] - w * h)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredFace {
@@ -246,13 +264,105 @@ impl Library {
         Ok(())
     }
 
+    /// Starts using another matcher: every photo with faces is asked for again, to give its
+    /// faces new fingerprints while keeping who they are. Returns how many photos that is.
+    pub fn start_matcher(&mut self, matcher: i64) -> Result<usize> {
+        // Libraries from before matchers were counted have SFace's fingerprints.
+        if self.fact(MATCHER)?.unwrap_or(1) == matcher {
+            return Ok(0);
+        }
+        let tx = self.transaction()?;
+        let n = tx.execute(
+            "UPDATE face_checks SET fault = ?1 WHERE faces > 0 AND (fault IS NULL OR fault = 'look again')",
+            [PRINT_AGAIN],
+        )?;
+        // Cells and groups were made from the old fingerprints.
+        tx.execute("UPDATE faces SET cell = NULL", [])?;
+        tx.execute("DELETE FROM face_cells", [])?;
+        tx.execute("INSERT OR REPLACE INTO facts (name, value) VALUES (?, ?)", params![MATCHER, matcher])?;
+        if n > 0 {
+            tx.execute("INSERT OR REPLACE INTO facts (name, value) VALUES (?, 1)", [REGROUP])?;
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    /// Whether this photo's faces wait for new fingerprints.
+    pub fn printing_again(&self, file: i64) -> Result<bool> {
+        Ok(self
+            .connection()
+            .prepare_cached("SELECT 1 FROM face_checks WHERE file = ? AND fault = ?")?
+            .query_row(params![file, PRINT_AGAIN], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    /// Gives a photo's faces their new fingerprints. A face is the found face whose box shares
+    /// most with it; it keeps its id and person. A face not found again is dropped, a new one is
+    /// added. Returns every face of the photo with its new fingerprint.
+    pub fn print_again(&mut self, file: i64, found: &[FoundFace]) -> Result<Vec<(i64, [i8; DIM])>> {
+        let tx = self.transaction()?;
+        let had: Vec<(i64, [f32; 4])> = tx
+            .prepare_cached("SELECT id, x, y, w, h FROM faces WHERE file = ? ORDER BY id")?
+            .query_map([file], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?])))?
+            .collect::<Result<_>>()?;
+        let mut used = vec![false; had.len()];
+        let mut printed = Vec::with_capacity(found.len());
+        for f in found {
+            let place = [f.face.x, f.face.y, f.face.w, f.face.h];
+            let print: Vec<u8> = f.print.iter().map(|x| *x as u8).collect();
+            let best = had
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !used[*i])
+                .map(|(i, h)| (i, box_overlap(h.1, place)))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let id = match best {
+                Some((i, o)) if o >= SAME_FACE_AGAIN => {
+                    used[i] = true;
+                    tx.prepare_cached("UPDATE faces SET x = ?, y = ?, w = ?, h = ?, score = ?, print = ? WHERE id = ?")?
+                        .execute(params![f.face.x, f.face.y, f.face.w, f.face.h, f.face.score, print, had[i].0])?;
+                    had[i].0
+                }
+                _ => {
+                    tx.prepare_cached("INSERT INTO faces (file, x, y, w, h, score, print) VALUES (?, ?, ?, ?, ?, ?, ?)")?
+                        .execute(params![file, f.face.x, f.face.y, f.face.w, f.face.h, f.face.score, print])?;
+                    tx.last_insert_rowid()
+                }
+            };
+            printed.push((id, f.print));
+        }
+        let lost: Vec<i64> = had.iter().zip(&used).filter(|(_, u)| !**u).map(|(h, _)| h.0).collect();
+        for id in &lost {
+            tx.prepare_cached("DELETE FROM not_person WHERE face = ?")?.execute([id])?;
+            tx.prepare_cached("DELETE FROM faces WHERE id = ?")?.execute([id])?;
+        }
+        tx.prepare_cached("UPDATE face_checks SET fault = NULL, faces = ? WHERE file = ?")?.execute(params![found.len() as i64, file])?;
+        if !lost.is_empty() {
+            tidy(&tx)?;
+        }
+        tx.commit()?;
+        Ok(printed)
+    }
+
+    /// Whether the unsure faces wait to be grouped again with new fingerprints, and none waits
+    /// for its fingerprint any more.
+    pub fn regroup_due(&self) -> Result<bool> {
+        let waiting: i64 = self.connection().query_row("SELECT count(*) FROM face_checks WHERE fault = ?", [PRINT_AGAIN], |r| r.get(0))?;
+        Ok(waiting == 0 && self.fact(REGROUP)?.unwrap_or(0) == 1)
+    }
+
+    pub fn regrouped(&mut self) -> Result<()> {
+        self.set_fact(REGROUP, 0)
+    }
+
     /// Photos on connected drives not looked at for faces yet, newest first.
     pub fn needs_faces(&self, limit: usize) -> Result<Vec<FileRow>> {
         self.connection()
             .prepare_cached(&format!(
                 "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
                  LEFT JOIN face_checks c ON c.file = f.key
-                 WHERE f.kind = ?1 AND f.state = ?2 AND r.online AND (c.file IS NULL OR c.fault = 'look again')
+                 WHERE f.kind = ?1 AND f.state = ?2 AND r.online AND (c.file IS NULL OR c.fault IN ('look again', 'print again'))
                  ORDER BY f.order_id DESC LIMIT ?3"
             ))?
             .query_map(params![kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?
@@ -266,7 +376,7 @@ impl Library {
                 "SELECT {ROW_COLUMNS} FROM files f JOIN roots r ON r.id = f.root
                  LEFT JOIN face_checks c ON c.file = f.key
                  WHERE f.root = ?1 AND (f.folder = ?2 OR substr(f.folder, 1, length(?2) + 1) = ?2 || '/')
-                 AND f.kind = ?3 AND f.state = ?4 AND r.online AND (c.file IS NULL OR c.fault = 'look again')
+                 AND f.kind = ?3 AND f.state = ?4 AND r.online AND (c.file IS NULL OR c.fault IN ('look again', 'print again'))
                  ORDER BY f.order_id DESC LIMIT ?5"
             ))?
             .query_map(params![root, folder, kind_code(Kind::Photo), state_code(State::Ok), limit as i64], file_row)?
@@ -461,7 +571,7 @@ impl Library {
     pub fn face_counts(&self) -> Result<(u64, u64, u64)> {
         self.connection().query_row(
             "SELECT (SELECT count(*) FROM face_checks c JOIN files f ON f.key = c.file JOIN roots r ON r.id = f.root
-                     WHERE f.state = ?2 AND r.online AND c.fault IS NOT 'look again'),
+                     WHERE f.state = ?2 AND r.online AND c.fault IS NOT 'look again' AND c.fault IS NOT 'print again'),
                     (SELECT count(*) FROM files f JOIN roots r ON r.id = f.root WHERE f.kind = ?1 AND f.state = ?2 AND r.online),
                     (SELECT count(*) FROM faces)",
             params![kind_code(Kind::Photo), state_code(State::Ok)],
@@ -472,7 +582,7 @@ impl Library {
     /// Photos whose faces could not be looked for.
     pub fn face_failures(&self) -> Result<u64> {
         self.connection()
-            .query_row("SELECT count(*) FROM face_checks WHERE fault IS NOT NULL AND fault != 'look again'", [], |r| r.get::<_, i64>(0))
+            .query_row("SELECT count(*) FROM face_checks WHERE fault IS NOT NULL AND fault NOT IN ('look again', 'print again')", [], |r| r.get::<_, i64>(0))
             .map(|n| n as u64)
     }
 
