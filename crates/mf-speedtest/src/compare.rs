@@ -187,6 +187,30 @@ fn compare(home: &Path, models: &Path, copy: &Path, password: &str, out: &Path) 
     let lib = Library::open(copy, password).map_err(|_| "The password is wrong, or the library could not be read")?;
     let (mut engine, mut matchers) = matchers(home, models)?;
 
+    // Every face, nobody named: only two faces in one photo are known to be two people.
+    if std::env::var_os("MF_ALL_FACES").is_some() {
+        let photos = mf_core::accuracy::photos_with_faces(&lib)?;
+        println!("{} photos with faces. Comparing {} matchers.", photos.len(), matchers.len());
+        let mut known: Vec<Known> = Vec::new();
+        let mut prints: Vec<Vec<Vec<f32>>> = vec![Vec::new(); matchers.len()];
+        for (n, (file, taken_at)) in photos.iter().enumerate() {
+            if n % 200 == 0 && n > 0 {
+                println!("{n} of {} photos", photos.len());
+            }
+            let img = lib.get(*file).ok().flatten().and_then(|row| lib.full_path(&row).ok()).and_then(|p| mf_core::picture::open_upright(&p, 1024).ok());
+            let Some(img) = img else { continue };
+            for face in engine.find_faces(&img, Look::Twice)? {
+                take(&mut matchers, &mut prints, &img, &face)?;
+                known.push(Known { person: None, file: *file, taken_at: *taken_at, content: None });
+            }
+        }
+        let mut t = String::from("Basira face matcher comparison, all faces. Numbers only: no names, files, folders or dates.\n\n");
+        let _ = writeln!(t, "Photos read: {}", photos.len());
+        t += &table(&matchers, &prints, &known);
+        std::fs::write(out, &t)?;
+        println!("\n{t}\nSaved to {}", out.display());
+        return Ok(());
+    }
     // Confirmed faces, photo by photo.
     let confirmed = mf_core::accuracy::confirmed_faces(&lib)?;
     let photos: Vec<i64> = {

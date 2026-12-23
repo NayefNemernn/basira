@@ -18,10 +18,12 @@ pub struct Levels {
 }
 
 impl Levels {
-    /// For the matcher's 128 numbers. Measured on public photos, where 1 in 10,000 pairs of two
-    /// people scores 0.363 or more; set higher because photos of one unit look more alike.
-    /// Each library tunes them from its own confirmed people (`accuracy::tuned_levels`).
-    pub const DEFAULT: Levels = Levels { strong: 0.46, possible: 0.40 };
+    /// For the matcher's 128 numbers. On public photos 1 in 10,000 pairs of two people scores
+    /// 0.363 or more, but in the user's photos two people in one photo score much higher (1 in
+    /// 1,000 at 0.528, 1 in 100 at 0.348). Set where SFace's levels from the user's own answers
+    /// fall on that scale. Each library tunes them from its confirmed people
+    /// (`accuracy::tuned_levels`). See docs/results/face-accuracy.md.
+    pub const DEFAULT: Levels = Levels { strong: 0.48, possible: 0.38 };
 }
 
 /// A known face near the one being placed.

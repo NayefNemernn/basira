@@ -232,3 +232,11 @@ pub fn confirmed_faces(lib: &Library) -> Result<Vec<ConfirmedFace>> {
         })?
         .collect()
 }
+
+/// Photos with at least one face, for comparing matchers on faces nobody has named.
+pub fn photos_with_faces(lib: &Library) -> Result<Vec<(i64, i64)>> {
+    lib.connection()
+        .prepare("SELECT c.file, f.taken_at FROM face_checks c JOIN files f ON f.key = c.file WHERE c.faces > 0 ORDER BY c.file")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}

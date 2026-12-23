@@ -141,3 +141,12 @@ fn a_few_people_do_not_tune_and_levels_never_drop_far() {
     for w in 0..5 { person(&mut lib, ids.iter().skip(w).step_by(5).map(|f| f[0]).collect(), &format!("P{w}")); }
     assert_eq!(mf_core::accuracy::tuned_levels(&lib, &Levels::DEFAULT).unwrap(), None, "5 people are too few");
 }
+#[test]
+fn photos_with_faces_leave_out_empty_ones() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut lib, _) = library(d.path(), &[(10, None, vec![print(1, 0), print(2, 0)]), (20, None, vec![])]);
+    let found = mf_core::accuracy::photos_with_faces(&lib).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, 10);
+    let _ = &mut lib;
+}

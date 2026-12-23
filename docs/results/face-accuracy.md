@@ -51,13 +51,33 @@ on the other half (1,676 people, 32,101 and 4,485,026 pairs):
   corrections and confirmed faces stay: each face keeps its id, found again by its place in the
   photo. Searches use only faces with new fingerprints until all are done; then the unsure faces
   are grouped again.
-- Starting levels: Strong 0.46, Possible 0.40, never below 0.30. On LFW 1 in 10,000 pairs of two
-  people score 0.363 or more; the user's photos scored higher with SFace than LFW did, so the
-  starting levels are set higher.
+- Starting levels: Strong 0.48, Possible 0.38, never below 0.30 (see "Levels on the user's
+  photos" below).
 - Each library then tunes its own levels from the people the user confirms (at least 300
   same-person and 20,000 two-people pairs), at 1 in 10,000 wrong for Strong and 1 in 1,000 for
   Possible. They are worked out again only when more faces are confirmed, and a change of less
   than 0.01 is left alone, since each change groups the unsure faces again.
+
+## Levels on the user's photos (23 December 2026)
+
+Numbers only. The user's folder (3,992 photos) was scanned with EdgeFace into a separate test
+library, then both matchers were compared on every pair of two faces in one photo: 225,897 pairs
+of two people (a few are the same person twice, as in a poster or reflection). Level needed to keep
+wrong matches to:
+
+| Matcher | 1 in 10,000 | 1 in 1,000 | 1 in 100 |
+|---|---|---|---|
+| SFace | 0.711 | 0.581 | 0.451 |
+| EdgeFace, 128 numbers | 0.717 | 0.528 | 0.348 |
+
+Two people in one of these photos score far higher than on LFW, for both matchers. EdgeFace keeps
+them apart better in the bulk (lower levels at 1 in 1,000 and 1 in 100). SFace's levels from the
+user's own answers (0.544 and 0.468) sit at about 1 in 500 and 1 in 140 on this scale; the same
+places on EdgeFace's scale are about 0.48 and 0.37, so the starting levels are 0.48 and 0.38.
+
+The scan itself: 3,992 of 3,992 photos looked at, none failed, 27,996 faces (as with SFace), 50
+minutes for previews and faces on a heavily loaded Mac, library opened in 0.11 s, at most 557 MB
+of memory with the helpers (541 MB with SFace).
 
 ## Still to measure
 
