@@ -3,3 +3,4 @@ vendor/
 data/
 .superpowers/
 .DS_Store
+core
